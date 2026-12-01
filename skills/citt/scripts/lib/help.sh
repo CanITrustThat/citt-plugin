@@ -37,8 +37,9 @@ EOF
 
 help_submit() {
   cat <<'EOF'
-citt submit (--project NAME | --project-id N) (--csv FILE | --apps A[,B...] | PACKAGE...)
-            [--deep] [--fresh] [--rescan] [--prompt TEXT | --prompt-file FILE] [--idempotency-key KEY] [--json]
+citt submit (--project NAME | --project-id N) (--csv FILE | --apps A[,B...] | PACKAGE|FILE...)
+            [--deep] [--fresh] [--rescan] [--prompt TEXT | --prompt-file FILE] [--timeout SEC]
+            [--idempotency-key KEY] [--json]
 citt submit PACKAGE [--json]
 
 Adds apps to the project (created when the name is new) and queues their scans.
@@ -46,15 +47,28 @@ Without a project, a Pay as you go account rule-scans one Android app into its p
 "Free scans" (3 a day and 30 a month in the plan, then from the prepaid balance).
 Packages are Android package ids, Google Play URLs, App Store URLs or numeric App Store ids
 (the last two are iOS apps).
+FILE is an Android build file on this computer (.apk, .xapk, .apks, .apkm; 500 MiB at most), for
+an app that is not in a store: citt submit ./app.apk --project NAME. The file is uploaded, the
+service reads its package id and version, and the app is added to the project under that
+package id and scanned; findings, status, exports and the other commands then take the package
+id. Files and packages can be mixed. The scan of a file counts as the scan of a store app.
+One build per package id in a project: a later submit of a file of the same app replaces the
+earlier build (2 files of one app in one command are refused), and a
+file of an app the project has from Google Play replaces that build (the command says so; the
+app's findings and status in the project are then those of the file).
+An .ipa file is not taken here; ask about it with citt prompt FILE.
 A plain submit of an app already in the project queues nothing.
   --deep     also prepare the decompiled code; counted as deep_scan only while the loaded rule pack
              has deep rules, otherwise as the same scan without --deep (citt usage says which)
-  --fresh    download the app again and scan it, also when it is already in the project (usage counted)
+  --fresh    download the app again and scan it, also when it is already in the project (usage counted);
+             an app added from a file has no download: submit the newer file instead
   --rescan   scan apps already in the project again from their stored APK with the current rule pack;
              no download, no usage counted; apps already scanned with it are listed as up to date;
              with --deep, prepare the decompiled code from the stored APK; deep_scan per app queued
              only while the rule pack has deep rules, otherwise free
   --prompt   run a custom prompt after the scan (implies --deep)
+  --timeout  seconds to wait for the service to check each uploaded file (default 540); after it
+             the command exits 12 with the command to run again, which sends no byte twice
 EOF
 }
 
@@ -816,6 +830,7 @@ citt code-search QUERY [--regex | --literal] [--case-sensitive] [--corpus C]... 
                  [--build-id ID]... [--path GLOB]... [--context N] [--apps] [--count] [--limit N]
                  [--cursor C] [--all] [--out FILE.csv] [--append] [--max-rows N] [--max-empty-pages N]
                  [--time-limit-ms MS] [--json] [-- QUERY]
+citt code-search QUERY --project NAME [--package ID]... [the options above, except --build-id]
 
 Search the decompiled code of every indexed app build for a string or a pattern. The query is a literal
 substring by default, or a regular expression with --regex. The match ignores case by default, so
@@ -899,12 +914,59 @@ existing --out file keeps its content until the first page is fetched.
 body of the last page with the rows of every page. Needs the code_search entitlement on the account.
 A server without context lines or the path filter prints that and the command without the flag
 (without both when both were given; exit 8). citt code-file PACKAGE PATH prints a whole file of a row.
+
+The apps of a project, uploaded builds included (--project NAME or --project-id N):
+citt code-search QUERY --project NAME [--package ID]... searches the decompiled code of the apps of one
+of your projects, each with the build it has in the project; a build you uploaded with citt submit FILE
+is searched this way. It needs no code_search entitlement, and the code of the build is read by the
+owners of the project only. --package ID names an app of the project (repeatable); without it every app
+of the project that has a build is searched, in the order of citt apps, and the footer has the totals
+of all of them. --regex, --literal, --case-sensitive, --corpus, --path, --context, --limit, --all, --out,
+--append, --max-rows, --max-empty-pages, --count and --json work as above. --limit is the number of rows
+of the page over all its apps. --time-limit-ms is at most 60000. --build-id is ignored (a project app
+has one build). --apps prints one row per app of the project: PACKAGE, MATCHES, FILES (the files with
+a match); --count of an app that stops at the time limit is continued, up to 20 requests per app.
+--cursor continues the first --package of the command, and the packages after it are searched from
+their first line; the next: command of a page has the packages in that order, so run it as printed.
+--cursor needs --package.
+When the decompiled code of an app is not ready, the command prints
+  Preparing the decompiled code of <package id>; the search starts when it is ready.
+and waits for it (at most 30 minutes per command, then exit 12 with the same command as next:). When
+the most searches at once are in progress, it waits and asks again, up to 3 times per request (then
+exit 6). An app whose code cannot be searched (no build yet, a preparation that failed) prints its
+reason and a next: line; in a search of several apps the other apps are still searched, and the answer
+ends with complete: no (exit 12). The footer line skipped: N files is the number of files that were
+not searched: binary files and files above 32 MiB (citt code-file reads a file); it also has the number
+of lines given up at the time limit, when there are any.
+--json prints one document with the rows of every app, the totals, and the cursor and the packages of
+the next: command.
+The corpus of a file of a project app is set by its path (a path under splits/<name>/ is classified by
+the rest of the path):
+  java      sources/
+  manifest  resources/AndroidManifest.xml
+  string    resources/res/values*/strings.xml, framework/hermes/strings.txt, framework/js/strings.txt,
+            framework/dart/*.strings.txt
+  asset     resources/assets/
+  resource  every other file under resources/
+  hermes    framework/hermes/ (except strings.txt)
+  js        framework/js/ (except strings.txt), framework/rn/
+  dart      framework/flutter/, framework/dart/ (except *.strings.txt)
+  native    binja_output/
+A file outside these folders is searched only when no --corpus is given, and its row has the corpus
+other. With --project, native code output that is stored apart from the decompiled tree is not searched
+(citt code-file reads it). With --project, a search without --regex finds its text at any place of a line
+of any length. A --regex search reads a line above 16 KiB (a minified bundle) in pieces: a match of up to
+4096 bytes is found at any place of the line, and a line whose only matches are longer can be missed.
+Without --project, a search of --package PKG that the index of store builds cannot answer (no build of
+PKG in it, code search unavailable, or code search not enabled for the account) prints one more next:
+line with the project search, when PKG is an app of one of your projects.
 EOF
 }
 
 help_code_file() {
   cat <<'EOF'
 citt code-file PACKAGE PATH [--lines A-B] [--build-id ID] [--corpus C] [--json] [--out FILE]
+citt code-file PACKAGE PATH --project NAME [--lines A-B] [--json] [--out FILE]
 
 Print a file of an indexed app build with its line numbers. PACKAGE and PATH are those of a
 citt code-search row. Without --build-id the latest build of the package that has the file is read,
@@ -927,6 +989,17 @@ the lines that follow (exit 0). A cut with no following range exits 12. An unkno
 reason and the search that lists the paths of the app (exit 4). A server without the file read prints
 that and a next action (exit 8). --json prints the service body. Needs the code_search entitlement on
 the account.
+
+With --project NAME (or --project-id N) the file is read from the build that PACKAGE has in that
+project, an uploaded build included; PATH is the path of a citt code-search --project row. No
+code_search entitlement is needed. --build-id and --corpus are ignored. The footer is
+  file: PATH (PACKAGE), lines A-B of T
+  complete: yes   or   complete: yes (the requested lines)
+  next: <the command of the range that follows, with --project>
+--json prints one document: package, path, first_line, lines, total_lines. A path with no file prints
+the search that lists the paths of the app (exit 4); code that is not prepared yet prints the search
+that prepares it (exit 5); a file above the size of one read (32 MiB) prints the export that has it
+(exit 7).
 EOF
 }
 

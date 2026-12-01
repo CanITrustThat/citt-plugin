@@ -58,7 +58,7 @@ With the older sandbox settings (`sandbox_mode = "workspace-write"`), set `netwo
 | Scan one Android app (`citt submit PACKAGE`) | 3 a day and 30 a month, then from the prepaid balance | the plan's monthly count |
 | Read an app's findings and facts (`citt app PACKAGE`) | yes | yes |
 | Ask a question about an app's code (`citt prompt`) | from the prepaid balance | the plan's monthly count |
-| Projects, CSV submits, findings across a project, scrutiny, exports, owners | | yes |
+| Projects, CSV submits, build file submits (`citt submit FILE`), findings across a project, scrutiny, exports, owners | | yes |
 | iOS apps | | yes |
 
 Rates and plans: [canitrustthat.com/pricing](https://canitrustthat.com/pricing). When a request is outside the plan or the balance is short, the command prints one line with the reason, what the account can do, and the pricing or top-up link.
@@ -70,7 +70,7 @@ In Claude Code each command is also a slash command, `/citt:<command>`. In Codex
 | Command | What it does |
 |---|---|
 | `auth`, `whoami`, `logout` | sign in, show the account and its plan, remove the stored token |
-| `submit` | scan one app (Pay as you go), or add apps or a CSV to a project and queue their scans |
+| `submit` | scan one app (Pay as you go), or add apps, Android build files (`.apk`, `.xapk`, `.apks`, `.apkm`) or a CSV to a project and queue their scans |
 | `status` | scan progress; `--wait` polls until the scans settle |
 | `apps`, `app` | the apps with their key findings; one app's findings, facts and compliance status |
 | `prompt` | ask a question about one app: a package id, a store link, or an APK, XAPK, APKS, APKM or IPA file |
@@ -91,7 +91,7 @@ In Claude Code each command is also a slash command, `/citt:<command>`. In Codex
 ## Token and data
 
 - The token is stored in the system keyring, or in the 0600 file `~/.config/citt/device_token` where no keyring is available. `citt auth --file` stores it in that file only, for a host without a desktop session whose keyring is locked (a `capture-sync` timer on a server); every command then reads the file before the keyring. It is sent only to `https://canitrustthat.com`, in a curl configuration read from a pipe, and never printed, logged or placed on a command line.
-- What the script sends: the package ids, store links and CSV rows you submit, your questions, and a build file when you pass one to `citt prompt`. Exports are written under `./citt-exports/` in the working directory.
+- What the script sends: the package ids, store links and CSV rows you submit, your questions, and a build file when you pass one to `citt prompt` or `citt submit`. Exports are written under `./citt-exports/` in the working directory.
 - Requirements: bash 3.2 or later, curl, jq, unzip, and sha256sum or shasum.
 
 ## Support

@@ -57,6 +57,7 @@ code_unavailable() {
   if is_uint "$retry" && [ "$retry" -gt 0 ]; then msg="$msg; retry in $retry s"; fi
   err "$CITT_CMD: $msg"
   err "next: $next"
+  _pc_store_hint err
   [ "$CITT_JSON" != 1 ] || { cat "$RESP"; printf '\n'; }
   exit 8
 }
@@ -125,6 +126,7 @@ code_call() {
   if [ "$CODE" = 403 ] && [ "$(body_field '.error')" = code_search_not_enabled ]; then
     err "$CITT_CMD: code search is not enabled for this account (it needs the code_search entitlement)"
     err "next: contact support to have code search enabled for this account"
+    _pc_store_hint err
     [ "$CITT_JSON" != 1 ] || { cat "$RESP"; printf '\n'; }
     exit 3
   fi
@@ -1029,6 +1031,8 @@ cmd_code_search() {
         shift
         ;;
       --json) CITT_JSON=1 ;;
+      # TASK-1735: the apps of a project (lib/cmd-project-code.sh).
+      --project | --project=* | --project-id | --project-id=*) take_project_flag "$@" || shift $(($? - 1)) ;;
       --help | -h)
         help_code_search
         exit 0
@@ -1158,6 +1162,7 @@ cmd_code_search() {
       exit 1
     fi
   fi
+  [ -z "$OPT_PROJECT$OPT_PROJECT_ID" ] || { cmd_project_code_search; return; }
   need_auth
 
   local body cj pj bj gj
@@ -1186,6 +1191,7 @@ cmd_code_search() {
       _code_footer | clean
       _code_fresh "$(body_field '.refs_refreshed_at')"
     fi
+    _pc_store_hint out "$RESP"
     return "$V_EXIT"
   fi
 
@@ -1214,6 +1220,7 @@ cmd_code_search() {
       printf '\n'
     fi
     _code_json_incomplete
+    _pc_store_hint out "$CODE_LAST"
     return "$V_EXIT"
   fi
 
@@ -1244,5 +1251,6 @@ cmd_code_search() {
   fi
   _code_footer "$shown" | clean
   _code_fresh "$(jq -r '.refs_refreshed_at // .meta.refs_refreshed_at // empty' "$CODE_LAST")"
+  _pc_store_hint out "$CODE_LAST"
   return "$V_EXIT"
 }

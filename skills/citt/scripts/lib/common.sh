@@ -153,6 +153,23 @@ sha256_of() {
 
 file_bytes() { wc -c <"$1" | tr -d ' '; }
 
+# build_ext PATH: the build extension of PATH in lower case (apk, xapk, apks, apkm or ipa); returns 1 for any other name.
+build_ext() {
+  local e
+  case "$1" in *.*) ;; *) return 1 ;; esac
+  e="$(printf '%s' "${1##*.}" | tr '[:upper:]' '[:lower:]')"
+  case "$e" in
+    apk | xapk | apks | apkm | ipa) printf '%s' "$e" ;;
+    *) return 1 ;;
+  esac
+}
+
+# _is_build PATH: an existing regular file with a build extension (citt prompt FILE, citt submit FILE).
+_is_build() {
+  [ -f "$1" ] || return 1
+  build_ext "$1" >/dev/null
+}
+
 # --- keyring and token -----------------------------------------------------
 
 # The keyring is skipped with the overridden host, in test mode on request, and under citt auth --file.

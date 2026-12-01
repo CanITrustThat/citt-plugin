@@ -101,6 +101,12 @@ cmd_code_file() {
           shift
           continue
           ;;
+        --project | --project=* | --project-id | --project-id=*)
+          # TASK-1735: the file of a project app (lib/cmd-project-code.sh).
+          take_project_flag "$@"
+          shift $?
+          continue
+          ;;
         --help | -h)
           help_code_file
           exit 0
@@ -146,6 +152,10 @@ cmd_code_file() {
       d="$(dirname -- "$out")"
       [ -d "$d" ] && [ -w "$d" ] || _code_out_fail "$out"
     fi
+  fi
+  if [ -n "$OPT_PROJECT$OPT_PROJECT_ID" ]; then
+    cmd_project_code_file
+    return
   fi
   need_auth
 

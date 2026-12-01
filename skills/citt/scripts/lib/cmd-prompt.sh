@@ -59,6 +59,9 @@ prompt_fail() {
         || fail_out 7 "the service rejected the upload: $(body_field '.rejection // "no code given"')"
       ;;
     413)
+      # TASK-1718 (feedback 71): a 413 with no error and no message of the service was made by a server in front of it.
+      [ -n "$message$error" ] \
+        || fail_out 7 "the upload was refused with HTTP 413 before it reached the service: one of our servers in front of it did not accept a request of this size. The cause is on our side, not in the file. To try again, re-run: $PROMPT_RERUN; if it happens again, report it: citt feedback \"citt prompt: HTTP 413 before the service\""
       fail_out 7 "the service refused the upload: ${message:-$error} (the limit is 500 MiB)"
       ;;
   esac
@@ -72,15 +75,6 @@ call_prompt() {
 }
 
 # --- the target form -------------------------------------------------------
-
-# _is_build PATH: an existing regular file with a build extension.
-_is_build() {
-  [ -f "$1" ] || return 1
-  case "$(printf '%s' "${1##*.}" | tr '[:upper:]' '[:lower:]')" in
-    apk | xapk | apks | apkm | ipa) return 0 ;;
-  esac
-  return 1
-}
 
 _prompt_target() {
   local thread="" platform="" schema="" wait=0 native=0 timeout=540 npos=0 p1="" p2="" opts=1

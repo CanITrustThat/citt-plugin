@@ -68,7 +68,7 @@ Commands:
   campaign         campaigns of capture runs that CITT books and reviews until a deadline (draft, check, create, watch, report, pull)
 
 Run citt <command> --help for its options. Every command takes --json.
-The atlas commands need an atlas-enabled account; code-search and code-file need the code_search entitlement. The script commands need scripts enabled for the account.
+The atlas commands need an atlas-enabled account; code-search and code-file need the code_search entitlement, except with --project. The script commands need scripts enabled for the account.
 EOF
 }
 
@@ -104,6 +104,8 @@ main() {
       . "$CITT_LIB/cmd-export.sh"
       ;;
     submit)
+      # shellcheck source=lib/tus.sh
+      . "$CITT_LIB/tus.sh"
       # shellcheck source=lib/cmd-submit.sh
       . "$CITT_LIB/cmd-submit.sh"
       ;;
@@ -208,12 +210,16 @@ main() {
     code-search)
       # shellcheck source=lib/cmd-atlas-code.sh
       . "$CITT_LIB/cmd-atlas-code.sh"
+      # shellcheck source=lib/cmd-project-code.sh
+      . "$CITT_LIB/cmd-project-code.sh"
       ;;
     code-file)
       # shellcheck source=lib/cmd-atlas-code.sh
       . "$CITT_LIB/cmd-atlas-code.sh"
       # shellcheck source=lib/cmd-code-file.sh
       . "$CITT_LIB/cmd-code-file.sh"
+      # shellcheck source=lib/cmd-project-code.sh
+      . "$CITT_LIB/cmd-project-code.sh"
       ;;
     scripts | script-*)
       # shellcheck source=lib/tus.sh
