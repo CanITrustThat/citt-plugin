@@ -1020,6 +1020,18 @@ cmd_capture_start() {
       ref_msg="$(plain_message "$(body_field '.message')")"
       fail_out 7 "${ref_msg:-the service refused the Play link with a referrer for this run; such a run installs the app from the Play Store on an Android lab phone, for the app the link names; give the package id to start a run without a referrer}"
       ;;
+    422:upload_build_*)
+      # TASK-1734: a Play link with a referrer for an uploaded build (citt submit FILE), which is installed from the uploaded file
+      local upl_msg
+      upl_msg="$(plain_message "$(body_field '.message')")"
+      fail_out 7 "${upl_msg:-this app is an uploaded build and is installed from the uploaded file; a Play link does not apply to it; start the run without the link: citt capture-start $pkg$(project_arg)}"
+      ;;
+    422:package_reserved)
+      # TASK-1734: an uploaded build whose package id is one of the phone's own software
+      local rsv_msg
+      rsv_msg="$(plain_message "$(body_field '.message')")"
+      fail_out 7 "${rsv_msg:-this package id is used by the software of the phone and cannot be installed over it; build the app with another package id and submit the file again: citt submit FILE$(project_arg)}"
+      ;;
     422:set_prefs_*)
       # TASK-1596: an iOS app, a web-funnel session, or an entry whose file name, key, type or value the service refuses
       local prefs_msg

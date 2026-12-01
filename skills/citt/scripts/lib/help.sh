@@ -516,7 +516,8 @@ the commands to follow, stop and download it. Durations take <n>m, <n>h or <n>d.
                a scanned build that Google Play refuses with its licence page ("Get this app from Play") is not installed
                from the Play Store: the run ends on the page (default: the app is installed from the Play Store on the same
                phone and the run goes on; the run warning and run.json state both versions); the start line ends
-               "no Play Store fallback"
+               "no Play Store fallback". An uploaded build (citt submit FILE) is installed from the uploaded file. Play
+               links and the Play Store fallback do not apply to it.
   --age        persona age, 5 to 99 (default: the project's profile)
   --tracking   allow or refuse (default: the project's profile)
   --navigator  independent (never asks), stuck or unsure: the Visual LLM asks for a human
@@ -1192,6 +1193,8 @@ campaign report. Your computer can be off meanwhile.
                 --arm 'R2_google_ads=utm_source=google&utm_medium=cpc' ...
               --set-pref FILE.xml:KEY=TYPE:VALUE (the form of citt capture-start, repeatable)
               writes app preferences before the app starts in every run of the campaign
+  apps        To run an uploaded build in a campaign, submit the file to the campaign's project
+              first (citt submit FILE --project NAME), then name its package id in the campaign.
   check       the spec as CITT reads it: refusals with reason, evidence and next action (exit 7),
               the phones with their status, the latest start of a run, the device hours and
               the profile (age, tracking) the runs take; with arms the line Arms: N (names);
