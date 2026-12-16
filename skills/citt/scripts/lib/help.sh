@@ -423,6 +423,7 @@ citt capture-start APP | --web-url URL --project NAME|ID --duration D (--state X
                    [--state-fallback] [--passthrough HOST[,HOST...]] [--reset-gaid] [--language TAG] [--location LAT,LNG] [--location-always] [--mock-wifi] [--mock-wifi-private] [--mock-cell] [--grant-permissions] [--no-play-fallback] [--wait [--timeout SECONDS]] [--json]
                    [--goal TEXT] [--bring-me-in TEXT]... [--conclusion TEXT] | [--prompts-file FILE] [--allow-signup]
                    [--set-pref FILE.xml:KEY=TYPE:VALUE]...
+                   [--credential NAME]... [--credential-instruction TEXT]
 
 Starts a network capture run of APP (an Android package id, an iOS bundle id or a Google Play link in the project)
 on a lab device of its platform, or of a web funnel (--web-url) on an Android lab phone, and prints the run id, run key, phone, state, planned sessions, estimated end and
@@ -534,6 +535,16 @@ the commands to follow, stop and download it. Durations take <n>m, <n>h or <n>d.
   unless --navigator is given, and the start line says "orchestrated: yes" with the number of bring-me-in bullets.
   --allow-signup  orchestrated session with a goal: the session may create an account on the app with a generated lab address
                and password; payment stays off; the start line ends "sign-up allowed"
+  --credential NAME  orchestrated session with a goal: the session may type the saved credential NAME (citt credentials) to
+               sign in to an account of yours in the app under test; repeatable, one per value, such as
+               --credential NETFLIX_USER --credential NETFLIX_PASSWORD. The session gets the names and descriptions, and
+               the value is typed on the phone only, into a field of the app under test or of the web funnel; no
+               value is typed on a payment screen. A name you have not saved exits 7 with your saved names. Without a
+               goal the run starts and types nothing ("not typed: session has no goal"). The value is replaced with
+               [credential NAME] in the session's files; tokens the app gets after the sign-in stay in the capture.
+               Android phones (default: no credential, and the session signs in to no existing account)
+  --credential-instruction TEXT  how the session uses them, in your words, such as
+               "sign in with NETFLIX_USER and NETFLIX_PASSWORD"; name the credentials, never write a value here
 A re-run of the same command within 24 hours sends the same idempotency key and returns the
 same run; any other command starts a new run.
 EOF
@@ -556,6 +567,12 @@ line with the keys and files written, read back verified or not verified, and th
 session. A run with sessions held on one screen ends with one sentence, such as: 2 of 2 sessions were held on one
 screen: an age question (the screen line). The app's traffic past that screen is not in these sessions; the
 run state and the exit code stay as they are.
+A run started with --credential prints what its sessions did with each credential, one line per key and one
+per event, each once: Credential NAME: typed at TIME into "FIELD" in PACKAGE, or Credential NAME: not typed:
+REASON; the line is printed again with "; N replacements in the session files" once the value is replaced in
+the files. Credentials: challenge sent to you (the app asked for a code: see citt help-requests), sign-in
+rejected, files held and files released have a line each. No value is printed. --json has the rows in
+credential_uses ([] for a run without credentials). A run without credentials prints none of these lines.
 For a run started with --proxy-file, each ended session is preceded by one line per skipped
 entry (  #2 skipped: 407 proxy auth (line 4)) and the exit line (  exit: proxy_ca.txt #1,
 203.0.113.7, Denver, Colorado, US, AS7922 ... (ipinfo.io), registry US; 1.4 GB through your proxy).
@@ -815,6 +832,8 @@ Selector flags (repeat to OR within a dimension; different flags AND across dime
   --any                 OR the top-level flag dimensions instead of AND
 App-metadata filters: --category, --installs-band, --min-installs N, --content-rating, --developer,
   --developer-id, --platform, --state, --min-rating-count N, --best-rank-within N, --us-listed/--not-us-listed
+  --min-installs N keeps apps with an install count of N or more (apps without one are excluded);
+  --min-installs 0 applies no install filter.
 Grain and output: --by app|build, --on latest|any-build, --profile identity|adtech|privacy|full,
   --fields a,b | --fields-only a,b, --format csv.gz|jsonl.gz (full is jsonl.gz only)
 Export options: --no-wait (submit and return the job id), --job-id N (resume polling a known job),
@@ -1163,7 +1182,7 @@ citt campaign edit ID [--deadline TIME [--zone IANA] | --run-until-stopped] [--p
 citt campaign app restore|hold ID PACKAGE
 citt campaign review-run ID RUN
 citt campaign report ID [--wait] [--timeout S]
-citt campaign pull ID [--hits-only] [--out DIR] [--groups G]
+citt campaign pull ID [--hits-only] [--out DIR] [--groups G] [--ad-events]
 citt campaign watch ID [--timeout S]
 
 A campaign runs apps on lab phones with the capture template until a deadline: CITT plans which
@@ -1221,9 +1240,110 @@ campaign report. Your computer can be off meanwhile.
               arms, then the table PACKAGE ARM RUNS ENDED ADS HITS VERDICT, one row per app and arm
   pull        writes campaign.json, decisions.jsonl and report.md into DIR (default
               ./citt-campaigns/ID), then syncs the runs into DIR/runs with citt capture-sync
-              (--hits-only: the runs of apps with a hit); exit codes as capture-sync
+              (--hits-only: the runs of apps with a hit); exit codes as capture-sync.
+              --ad-events writes ad-events.jsonl.gz beside the three files (a header line, one
+              line per run, one line per ad, for matching against ad platform reports) and
+              syncs no run; it takes no --hits-only or --groups; exit 11 when the file fails
+              its check
   watch       prints state changes and decisions with their reasons once each; exit 0 when the
               campaign is done, 12 after --timeout (default 540 s) with the re-run line
 Every subcommand takes --json.
 TXT
+}
+
+# TASK-1948. The name of the list product is CITT_LIST_NAME of lib/cmd-list.sh, which the dispatcher loads for this command.
+help_list() {
+  cat <<EOF
+citt list --profile low|medium|high --platform android|ios [--list-version N]
+          [(--project NAME | --project-id N) [--csv] [--format FORMAT]... [--out DIR]
+           [--export-id N] [--timeout SEC]] [--wait SEC] [--generation-id N] [--json]
+
+Reads a stored list of apps: the ${CITT_LIST_NAME:-list} of one profile and one platform. Without
+--list-version the newest list is read, and the service stores a new version first when its
+stored inputs changed; the service generates it in the background and the command waits for
+it; --list-version N reads that stored version. Prints the list id, the
+version, the generation time, the row count, the rows per list_state (pass, fail,
+not_captured, not_assessed) and the column names. Needs lists enabled for the account.
+  --json     the whole list as one JSON object: list_id, profile, platform, list_version,
+             list_generated_at, row_count, rows_sha256, product_name, certificate_name and rows
+             (every row with its 37 columns); with --csv or --format also files
+  --csv      write the CSV of the list (one row per app, the 37 columns) to <out>/lists/
+  --format   write the file of one ad platform, with the passing apps only; give it once per
+             format: dv360, google-ads, meta, ttd, xandr
+  --out DIR  the folder of the files; the default is ./citt-exports/<project>
+  --wait SEC the longest wait for a list that is generating (default 900); the command then
+             exits 12 with a re-run line that has --generation-id N
+The files come from a list export of a project, so --csv and --format need --project or
+--project-id. The zip hash, every entry name and every file hash are checked before a file is
+written; a failed check exits 11 and leaves no file. After --timeout seconds (default 540) the
+command exits 12 with a re-run line that has --list-version and --export-id.
+To score a placement report against a list: citt score-placements FILE --profile P.
+EOF
+}
+
+help_score_placements() {
+  cat <<'EOF'
+citt score-placements FILE --profile low|medium|high [--platform android|ios] [--list-version N]
+                      [--id-column HEADER] [--impressions-column HEADER] [--spend-column HEADER]
+                      [--queue] [--out DIR] [--force] [--json]
+
+Scores a placement report of an ad platform against a stored list. FILE is a CSV file with a
+header line, UTF-8, at most 2 MiB per request: one row per placement with the app identifier
+(a package name, a store link, a Google Ads placement, an App Store number or a bundle id) and,
+when the report has them, impressions and spend. The text of FILE is sent in one request; the
+service reads its columns and answers each row with the app's state on the list.
+Writes 2 files into <out> (default: <FILE without its extension>.scored beside FILE):
+  scored.csv    the rows of FILE with 11 added columns: platform, identifier, identifier_form,
+                the 6 dimension results, fail_reasons and list_state (pass, fail, not_assessed,
+                not_captured, not_in_universe)
+  summary.json  rows, apps, impressions, the apps, impressions and share per state and per
+                failing dimension, the top failing apps with their reasons, list_id,
+                list_version, profile and queue (with would_queue)
+and prints the summary. An existing scored.csv or summary.json is kept unless --force is given.
+  --platform           the platform of the list (android when absent) and of identifiers that
+                       fit both platforms
+  --list-version N     a stored version of the list; the newest one when absent. A list is stored
+                       by citt list --profile P --platform X
+  --id-column, --impressions-column, --spend-column
+                       the header of a column, when the service does not find it by its name; no
+                       column is read as spend unless --spend-column names it
+  --queue              asks the service to capture the apps of the report that have no capture.
+                       The option is switched on per account; the service refuses it for every
+                       other account (exit 3)
+Needs lists enabled for the account. A larger report is split into files below 2 MiB, each with
+the header line, and each file is scored by its own run.
+EOF
+}
+
+help_credentials() {
+  cat <<'EOF'
+citt credentials add NAME [--description TEXT] [--from-env VAR] [--json]
+citt credentials list [--json]
+citt credentials replace NAME [--description TEXT] [--from-env VAR] [--json]
+citt credentials delete NAME [--json]
+
+Saved sign-in values (a user name, a password) that a capture session may type into the app under
+test, so a session can sign in to an account of yours. A credential is one name and one value;
+save a user name and a password as two, such as NETFLIX_USER and NETFLIX_PASSWORD.
+  add       saves the value under NAME (1 to 100 characters, your choice); a name you already have
+            exits 5: use replace
+  list      prints each name with its description and the times it was added, last replaced and
+            last used by a session; no value is printed, by this or any other command
+  replace   saves a new value under NAME; sessions that start after it get the new value
+  delete    removes NAME; a running session keeps it until it ends
+  --description TEXT  a note for you and for the session, such as "the account email"; never
+            write the value in it
+  --from-env VAR  reads the value from the environment variable VAR
+The value is given in one of three ways and never as an argument: typed at the hidden prompt
+(run the command in your own terminal; nothing is shown while you type), piped on stdin
+(one line break at the end is dropped), or with --from-env VAR. A value has 1 to 400 bytes.
+The value is sealed on this machine with openssl before it is sent; it is opened only on the lab
+phone side while a session of yours runs, and no page or command shows it again. Sealing needs an
+openssl with RSA-OAEP and SHA-256: OpenSSL 3. When the openssl on PATH cannot do it (the
+LibreSSL openssl of macOS may not), the command stops and nothing is sent; install OpenSSL 3
+(brew install openssl@3) and put its bin folder first on PATH.
+Use a credential in a session with citt capture-start ... --goal TEXT --credential NAME
+--credential-instruction "sign in with NETFLIX_USER and NETFLIX_PASSWORD".
+Exit 4 when replace or delete names a credential you do not have; 5 when add names one you have.
+EOF
 }

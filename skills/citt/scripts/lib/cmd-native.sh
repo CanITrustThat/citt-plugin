@@ -165,7 +165,8 @@ _native_summary() {
         progress_line,
         (if (" done partial " | contains(" \($r.status) ")) then
            ([$r.binaries[] | select(.status == "failed")][] | "  \(.path) failed: \(.reason // "no reason given")"),
-           (if $pkg != "" and $pid != null then "Next: citt export-sources --project-id \($pid) --apps \($pkg) (the output is under native/)" else empty end)
+           (if ($s.start.code // "") == "no_native_code" and ($s.start.reason // "") != "" then $s.start.reason
+            elif $pkg != "" and $pid != null then "Next: citt export-sources --project-id \($pid) --apps \($pkg) (the output is under native/)" else empty end)
          elif $r.status == "failed" then
            (($r.error.next_action // null) as $n
             | if $n != null and (($n.href // "") | test("/native-code$") | not) then "Next: " + ($n | next_line($h))
@@ -234,7 +235,10 @@ _native_watch() {
   fi
   if [ "$CITT_JSON" != 1 ] && [ "$polls" -gt 0 ]; then
     jq -r '[.run.binaries[]? | select(.status == "failed")][] | "  \(.path) failed: \(.reason // "no reason given")"' "$state"
-    if [ "$st" = "done" ] || [ "$st" = partial ]; then
+    if [ "$st" = "done" ] && [ "$(jq -r '.start.code // ""' "$state")" = no_native_code ] && [ -n "$(jq -r '.start.reason // ""' "$state")" ]; then
+      # An uploaded base APK with no native libraries in the file: the run has no output under native/.
+      jq -r '.start.reason' "$state"
+    elif [ "$st" = "done" ] || [ "$st" = partial ]; then
       if [ -n "$APP_PACKAGE" ] && [ -n "${PROJECT_ID:-}" ]; then
         printf 'Next: citt export-sources --project-id %s --apps %s (the output is under native/)\n' "$PROJECT_ID" "$APP_PACKAGE"
       fi

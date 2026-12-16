@@ -94,6 +94,106 @@ _place() {
   [ -n "$UPDATED" ] || UPDATED=0
 }
 
+# _export_out_dir OUT: the folder the files of an export go to, OUT or, when OUT is empty, ./citt-exports/<project slug>
+# (CITT_EXPORT_DIR replaces ./citt-exports) with a .gitignore beside it. Sets EXPORT_DIR and DL (EXPORT_DIR/.downloads,
+# created 0700). Needs PROJECT_ID; reads the project name when PROJECT_NAME is empty.
+_export_out_dir() {
+  local out="$1" dir gitignore=""
+  if [ -n "$out" ]; then
+    dir="$out"
+  else
+    if [ -z "$PROJECT_NAME" ]; then
+      E_KIND=project
+      call GET "$CITT_V1/projects"
+      PROJECT_NAME="$(jq -r --argjson id "$PROJECT_ID" '.projects[] | select(.project_id == $id) | .name' "$RESP")"
+      [ -n "$PROJECT_NAME" ] || PROJECT_NAME="project-$PROJECT_ID"
+    fi
+    local parent="${CITT_EXPORT_DIR:-./citt-exports}"
+    dir="${parent%/}/$(slug "$PROJECT_NAME")"
+    gitignore="${parent%/}/.gitignore"
+  fi
+  EXPORT_DIR="$dir"
+  DL="$dir/.downloads"
+  mkdir -p "$DL" 2>/dev/null || die 1 "cannot create $DL"
+  chmod 700 "$DL"
+  if [ -n "$gitignore" ] && [ ! -e "$gitignore" ]; then
+    printf '# citt exports: per-app JSON, APKs and decompiled sources; keep them out of commits.\n*\n' >"$gitignore" \
+      || die 1 "cannot write $gitignore"
+  fi
+}
+
+# _export_download ID STATUS_FILE: checks the free space for the zip and its extraction, downloads the zip of the finished
+# export to $DL/ID.zip, resuming a partial file, and checks it against the sha256 of the status (exit 11 when it differs).
+# Sets EXPORT_ZIP.
+_export_download() {
+  local export_id="$1" st="$2" bytes need avail zip part want got url
+  bytes="$(jq -r '.bytes // 0' "$st")"
+  is_uint "$bytes" || bytes=0
+  need=$((bytes * 2))
+  avail="$(df -Pk "$DL" 2>/dev/null | awk 'NR == 2 { print $4 * 1024 }')"
+  if is_uint "$avail" && [ "$avail" -lt "$need" ]; then
+    die 1 "not enough free space in $EXPORT_DIR: $avail bytes free, about $need needed"
+  fi
+  zip="$DL/$export_id.zip"
+  part="$zip.part"
+  want="$(jq -r '.sha256 // empty' "$st")"
+  url="$(jq -r '.download_url // empty' "$st")"
+  [ -n "$url" ] || url="$CITT_V1/exports/$export_id/download"
+  case "$url" in
+    /*) ;;
+    "$CITT_HOST"/*) url="${url#"$CITT_HOST"}" ;;
+    *) die 1 "export $export_id has a download URL on another host: $url" ;;
+  esac
+  if [ ! -s "$zip" ] || [ "$(sha256_of "$zip")" != "$want" ]; then
+    rm -f "$zip"
+    HTTP_OUT="$part"
+    HTTP_RESUME=1
+    http GET "$url"
+    if [ "$CODE" = 416 ]; then
+      rm -f "$part"
+      HTTP_OUT="$part"
+      http GET "$url"
+    fi
+    case "$CODE" in
+      200 | 206) ;;
+      *)
+        # NP-1340 L4: http() put the error body in RESP and left the part file at its size before the answer.
+        rm -f "$part"
+        fail_http
+        ;;
+    esac
+    mv -f "$part" "$zip"
+  fi
+  got="$(sha256_of "$zip")"
+  if [ -n "$want" ] && [ "$got" != "$want" ]; then
+    rm -f "$zip"
+    die 11 "export $export_id failed verification: zip sha256 $got differs from $want"
+  fi
+  EXPORT_ZIP="$zip"
+}
+
+# _export_verify ID ZIP MANIFEST: writes manifest.json of the zip to MANIFEST, checks every entry name against it, extracts
+# the zip under $DL/ID.tmp/zip and checks every file against its sha256 in the manifest (exit 11 on any difference, with
+# $DL/ID.tmp removed). Sets EXPORT_TMP to $DL/ID.tmp.
+_export_verify() {
+  local export_id="$1" zip="$2" man="$3" tmp name sha got
+  tmp="$DL/$export_id.tmp"
+  rm -rf "$tmp"
+  unzip -p "$zip" manifest.json >"$man" 2>/dev/null
+  jq -e '.files | type == "array"' "$man" >/dev/null 2>&1 || die 11 "export $export_id rejected: no valid manifest.json"
+  _check_entries "$export_id" "$zip" "$man"
+  mkdir -p "$tmp/zip"
+  unzip -qq -o "$zip" -d "$tmp/zip" >/dev/null 2>&1 || { rm -rf "$tmp"; die 11 "export $export_id rejected: the zip cannot be extracted"; }
+  while IFS=$'\t' read -r name sha; do
+    got="$(sha256_of "$tmp/zip/$name" 2>/dev/null)"
+    if [ "$got" != "$sha" ]; then
+      rm -rf "$tmp"
+      die 11 "export $export_id failed verification: $name sha256 ${got:-missing} differs from manifest $sha"
+    fi
+  done < <(jq -r '.files[] | [.name, .sha256] | @tsv' "$man")
+  EXPORT_TMP="$tmp"
+}
+
 cmd_export() {
   local kind="$1" apps="" out="" keep=0 export_id="" timeout=540 n
   shift
@@ -168,6 +268,9 @@ cmd_export() {
     call GET "$CITT_V1/exports/$export_id"
     cp "$RESP" "$st"
     status="$(body_field '.status')"
+    # TASK-1948: the files of a list export are written by citt list.
+    [ "$(body_field '.kind')" != list ] \
+      || usage_error "export $export_id is a list export; its files are written by citt list with --csv or --format (citt list --help)"
     case "$status" in done | failed) break ;; esac
     if [ $(($(now_s) - start)) -ge "$timeout" ]; then
       if [ "$CITT_JSON" = 1 ]; then
@@ -186,99 +289,19 @@ cmd_export() {
     die 8 "export $export_id failed: $(jq -r '.error // "no error given"' "$st")"
   fi
 
-  # Where the files go.
-  local dir show gitignore=""
-  if [ -n "$out" ]; then
-    dir="$out"
-  else
-    if [ -z "$PROJECT_NAME" ]; then
-      E_KIND=project
-      call GET "$CITT_V1/projects"
-      PROJECT_NAME="$(jq -r --argjson id "$PROJECT_ID" '.projects[] | select(.project_id == $id) | .name' "$RESP")"
-      [ -n "$PROJECT_NAME" ] || PROJECT_NAME="project-$PROJECT_ID"
-    fi
-    local parent="${CITT_EXPORT_DIR:-./citt-exports}"
-    dir="${parent%/}/$(slug "$PROJECT_NAME")"
-    gitignore="${parent%/}/.gitignore"
-  fi
-  show="$dir"
-  DL="$dir/.downloads"
-  mkdir -p "$DL" 2>/dev/null || die 1 "cannot create $DL"
-  chmod 700 "$DL"
-  if [ -n "$gitignore" ] && [ ! -e "$gitignore" ]; then
-    printf '# citt exports: per-app JSON, APKs and decompiled sources; keep them out of commits.\n*\n' >"$gitignore" \
-      || die 1 "cannot write $gitignore"
-  fi
-
-  # Free space: the zip plus its extraction.
-  local bytes need avail
+  _export_out_dir "$out"
+  local dir="$EXPORT_DIR" show="$EXPORT_DIR" bytes
   bytes="$(jq -r '.bytes // 0' "$st")"
   is_uint "$bytes" || bytes=0
-  need=$((bytes * 2))
-  avail="$(df -Pk "$DL" 2>/dev/null | awk 'NR == 2 { print $4 * 1024 }')"
-  if is_uint "$avail" && [ "$avail" -lt "$need" ]; then
-    die 1 "not enough free space in $dir: $avail bytes free, about $need needed"
-  fi
-
-  # Download, resuming a partial file, then check the zip hash.
-  local zip part want got url
-  zip="$DL/$export_id.zip"
-  part="$zip.part"
-  want="$(jq -r '.sha256 // empty' "$st")"
-  url="$(jq -r '.download_url // empty' "$st")"
-  [ -n "$url" ] || url="$CITT_V1/exports/$export_id/download"
-  case "$url" in
-    /*) ;;
-    "$CITT_HOST"/*) url="${url#"$CITT_HOST"}" ;;
-    *) die 1 "export $export_id has a download URL on another host: $url" ;;
-  esac
-  if [ ! -s "$zip" ] || [ "$(sha256_of "$zip")" != "$want" ]; then
-    rm -f "$zip"
-    HTTP_OUT="$part"
-    HTTP_RESUME=1
-    http GET "$url"
-    if [ "$CODE" = 416 ]; then
-      rm -f "$part"
-      HTTP_OUT="$part"
-      http GET "$url"
-    fi
-    case "$CODE" in
-      200 | 206) ;;
-      *)
-        # NP-1340 L4: http() put the error body in RESP and left the part file at its size before the answer.
-        rm -f "$part"
-        fail_http
-        ;;
-    esac
-    mv -f "$part" "$zip"
-  fi
-  got="$(sha256_of "$zip")"
-  if [ -n "$want" ] && [ "$got" != "$want" ]; then
-    rm -f "$zip"
-    die 11 "export $export_id failed verification: zip sha256 $got differs from $want"
-  fi
-
-  # Entry names, extraction, and the manifest hashes.
-  local tmp man
-  tmp="$DL/$export_id.tmp"
-  rm -rf "$tmp"
+  _export_download "$export_id" "$st"
+  local zip="$EXPORT_ZIP" tmp man
   man="$(tmpfile manifest)"
-  unzip -p "$zip" manifest.json >"$man" 2>/dev/null
-  jq -e '.files | type == "array"' "$man" >/dev/null 2>&1 || die 11 "export $export_id rejected: no valid manifest.json"
-  _check_entries "$export_id" "$zip" "$man"
-  mkdir -p "$tmp/zip" "$tmp/stage"
-  unzip -qq -o "$zip" -d "$tmp/zip" >/dev/null 2>&1 || { rm -rf "$tmp"; die 11 "export $export_id rejected: the zip cannot be extracted"; }
-  local name sha
-  while IFS=$'\t' read -r name sha; do
-    got="$(sha256_of "$tmp/zip/$name" 2>/dev/null)"
-    if [ "$got" != "$sha" ]; then
-      rm -rf "$tmp"
-      die 11 "export $export_id failed verification: $name sha256 ${got:-missing} differs from manifest $sha"
-    fi
-  done < <(jq -r '.files[] | [.name, .sha256] | @tsv' "$man")
+  _export_verify "$export_id" "$zip" "$man"
+  tmp="$EXPORT_TMP"
+  mkdir -p "$tmp/stage"
 
   # Stage DESIGN-11's layout.
-  local role platform pkg base
+  local name role platform pkg base
   base="$tmp/stage/$kind"
   mkdir -p "$base"
   cp "$tmp/zip/manifest.json" "$base/manifest.json"

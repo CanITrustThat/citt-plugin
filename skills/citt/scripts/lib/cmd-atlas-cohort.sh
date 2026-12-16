@@ -203,14 +203,15 @@ _cohort_read() {
   if [ "$CITT_JSON" = 1 ]; then cat "$RESP"; printf '\n'; return 0; fi
   if [ "$sub" = count ]; then
     jq -r '.data
-      | "builds: \(.build_count)\(if .app_count != null then ", apps: \(.app_count)" else "" end)",
+      | (if .count_kind == "unknown" then "builds: not counted" else "builds: \(if .count_kind == "estimate" then "about " else "" end)\(.build_count)\(if .count_kind == "estimate" then " (estimate)" else "" end)\(if .app_count != null then ", apps: \(.app_count)" else "" end)\(if (.as_of // "") != "" then " (as of \(.as_of))" else "" end)" end),
+        (if (.estimate_reason // "") != "" then "note: \(.estimate_reason)" else empty end),
         (if .resolver then "resolved: \(.resolver.predicate // .resolver.source)"
            + (if (.resolver.signatures // []) | length > 0
-                then "  (" + ([.resolver.signatures[] | "\(.value) \(.distinct_builds // "?") builds"] | join(", ")) + ")"
+                then "  (" + ([.resolver.signatures[] | "\(.value) \(.distinct_builds // "?")\(if .distinct_builds_kind == "estimate" then " (estimate)" else "" end) builds"] | join(", ")) + ")"
                 else "" end) else empty end),
         (if (.build_count == 0) then "no match"
            + (if (.reason // "") != "" then " (\(.reason))" else "" end) else empty end),
-        (if (.build_count == 0 and (.next_action // "") != "") then "next: \(.next_action)" else empty end)' "$RESP" \
+        (if ((.build_count == 0 or .count_kind == "unknown") and (.next_action // "") != "") then "next: \(.next_action)" else empty end)' "$RESP" \
       || die 1 "unparseable atlas response"
   else
     jq -r '.data[]? | "\(.package // "-")  \(.title // "-")"
@@ -243,7 +244,7 @@ cmd_cohort_jobs() {
   fi
   jq -r '.data[] | "\(.job_id)  \(.state)  \(.profile)/\(.format)"
     + (if .app_count != null then "  \(.app_count) apps" else "" end)
-    + (if .build_count != null then ", \(.build_count) builds" else "" end)' "$RESP"
+    + (if .build_count != null then ", \(if .count_kind == "estimate" then "about " else "" end)\(.build_count) builds\(if .count_kind == "estimate" then " (estimate)" else "" end)" else "" end)' "$RESP"
 }
 
 cmd_cohort_status() {
@@ -274,6 +275,7 @@ _cohort_print_status() {
          "manifest: \(.manifest_url)",
          "\(.bytes // 0) bytes, sha256 \(.sha256 // "-")"
        else empty end),
+      (if .count_kind == "estimate" then "builds: about \(.build_count) (estimate)" else empty end),
       (if (.reason // "") != "" then "reason: \(.reason)" else empty end),
       (if (.next_action // "") != "" then "next: \(.next_action)" else empty end)' "$1" \
     || die 1 "unparseable atlas response"

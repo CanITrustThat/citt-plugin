@@ -312,6 +312,8 @@ HTTP_EXTRA_ARGS=""
 HTTP_CHUNK=""
 HTTP_CHUNK_OFF=0
 HTTP_CHUNK_LEN=0
+# 1: the request body is JSON read from the stdin of http, for one call (TASK-1948): the body is written to no file.
+HTTP_BODY_STDIN=0
 
 # _chunk_bytes FILE OFFSET LENGTH: LENGTH bytes of FILE from OFFSET on stdout.
 _chunk_bytes() {
@@ -424,6 +426,12 @@ $HTTP_EXTRA_ARGS
 EOF
   fi
   if [ -n "$body" ]; then args+=(-H 'Content-Type: application/json' --data-binary "@$body"); fi
+  # TASK-1948: with HTTP_BODY_STDIN=1 curl reads the JSON body from the stdin of http; every other request reads no stdin.
+  local stdin=/dev/null
+  if [ "$HTTP_BODY_STDIN" = 1 ]; then
+    args+=(-H 'Content-Type: application/json' -H 'Expect:' --data-binary @-)
+    stdin=/dev/stdin
+  fi
   if [ -n "$chunk" ]; then
     args+=(-H 'Content-Type: application/offset+octet-stream' -H 'Expect:' --data-binary @- --max-time 900)
   elif [ "$HTTP_RESUME" = 1 ]; then
@@ -466,7 +474,7 @@ EOF
     elif [ -n "$chunk" ]; then
       CODE="$(_chunk_bytes "$chunk" "$HTTP_CHUNK_OFF" "$HTTP_CHUNK_LEN" | curl -q --config <(_citt_cfg) ${args[@]+"${args[@]}"} "$url" 2>"$_CITT_ERR")"
     else
-      CODE="$(curl -q --config <(_citt_cfg) ${args[@]+"${args[@]}"} "$url" 2>"$_CITT_ERR" </dev/null)"
+      CODE="$(curl -q --config <(_citt_cfg) ${args[@]+"${args[@]}"} "$url" 2>"$_CITT_ERR" <"$stdin")"
     fi
     rc=$?
     wout="$CODE"
@@ -528,6 +536,7 @@ EOF
   HTTP_RESUME=0
   HTTP_HEADERS=""
   HTTP_CHUNK=""
+  HTTP_BODY_STDIN=0
   HTTP_MAX_TIME=""
 }
 
@@ -571,6 +580,8 @@ CITT_FREE_SUBMIT_LINE="a Pay as you go account scans one Android app per submit 
 # gate names the atlas access and the next action; the plugin owns the line so no staff-only string,
 # env var or command reaches the user (feedback-no-staff-copy-for-customers, feedback-no-dead-ends).
 CITT_ATLAS_DISABLED_LINE="atlas is not enabled for this account; contact support to request access"
+# TASK-1948: the line of a 403 `lists_not_enabled` whose own sentence names an internal (the list routes).
+CITT_LISTS_DISABLED_LINE="lists are not enabled for this account; contact support to request access"
 # NP-1908 AC-07.7 (PO-14): the fixed lines of the customer script routes: 403 `scripts_not_in_plan`, 403
 # `scripts_disabled` (exit 3), 503 `scripts_paused` (exit 9), 404 `capture_scripts_off` (exit 10).
 CITT_SCRIPTS_NOT_IN_PLAN_LINE="scripts are not enabled for this account; contact support to request access"
@@ -690,6 +701,9 @@ fail_http() {
         msg="$CITT_NOT_ENTITLED_LINE"
       elif [ "$error" = atlas_not_enabled ]; then
         msg="$CITT_ATLAS_DISABLED_LINE"
+      elif [ "$error" = lists_not_enabled ]; then
+        msg="$(plain_message "$message")"
+        msg="${msg:-$CITT_LISTS_DISABLED_LINE}"
       elif [ "$error" = scripts_not_in_plan ]; then
         msg="$CITT_SCRIPTS_NOT_IN_PLAN_LINE"
       elif [ "$error" = scripts_disabled ]; then
@@ -764,7 +778,13 @@ fail_http() {
       code=5
       ;;
     422)
-      msg="this action is not available on this server"
+      if [ "$(body_field '.error.code | strings')" = too_broad ] || [ "$error" = too_broad ]; then
+        # TASK-2055: an Atlas cohort count or preview that cannot finish in its time limit: the reason and the next action as the
+        # service wrote them (Atlas errors are nested: {"error":{"code","message"}})
+        msg="$(plain_message "$(mask_server_text "$(body_field '.error.message | strings')")")"
+        [ -n "$msg" ] || msg="$(plain_message "$message")"
+      fi
+      msg="${msg:-this action is not available on this server}"
       code=7
       ;;
     429)

@@ -681,6 +681,8 @@ cmd_capture_start() {
   local nav="" help_wait="" nav_mode="" wait_s="" fallback="" pt_json="[]" reset_gaid="" language="" location="" loc_json="" loc_always=""
   local goal="" conclusion="" prompts_file="" bmi_json="[]" prompts_json="{}" allow_signup="" no_play_fallback="" web_url=""
   local mock_wifi="" mock_wifi_private="" mock_cell="" radio_mode="" grant="" link="" install_link=""
+  local cred_json="[]" cred_instr=""
+  CR_CRED="[]"
   CR_PT="" CR_PT_N=0 CR_WEB="" CR_LINK_PKG="" CR_LINK_REF="" CR_SP="[]" CR_SP_N=0
   CR_PX_ENTRIES="" CR_PX_NAME="" CR_PX_SHA="" CR_PX_N=0
   CITT_CMD="citt capture-start"
@@ -694,9 +696,16 @@ cmd_capture_start() {
     fi
     case "$1" in
       --duration | --split | --state | --country | --phone | --age | --tracking | --timeout | --navigator | --help-wait | --passthrough \
-        | --goal | --bring-me-in | --conclusion | --prompts-file | --language | --location | --proxy-file | --platform | --web-url | --set-pref)
+        | --goal | --bring-me-in | --conclusion | --prompts-file | --language | --location | --proxy-file | --platform | --web-url | --set-pref \
+        | --credential | --credential-instruction)
         need_value "$1" $#
         case "$1" in
+          # TASK-2054: the names of saved credentials (citt credentials) the session may type, in the order given, each once
+          --credential)
+            [ -n "$2" ] || usage_error "--credential takes the name of a saved credential; list yours with: citt credentials list"
+            cred_json="$(jq -c --arg n "$2" 'if index($n) == null then . + [$n] else . end' <<<"$cred_json")"
+            ;;
+          --credential-instruction) cred_instr="$2" ;;
           --set-pref) _cr_set_pref "$2" ;;
           --web-url) web_url="$2" ;;
           --platform) platform="$2" ;;
@@ -744,6 +753,9 @@ cmd_capture_start() {
     esac
     shift
   done
+  [ -z "$cred_instr" ] || [ "$cred_json" != "[]" ] \
+    || usage_error "--credential-instruction needs --credential NAME: it says how the session uses the named credentials"
+  CR_CRED="$cred_json"
   # NP-1547: --web-url books a web-funnel session in the project, with no app under test; the app is the phone's browser
   if [ -n "$web_url" ]; then
     [ -z "$app" ] || usage_error "--web-url replaces the app; give one or the other"
@@ -925,6 +937,8 @@ cmd_capture_start() {
   [ "$prompts_json" = "{}" ] || hin="$hin|prompts=$(_cs_str_sha "$prompts_json")"
   [ -z "$allow_signup" ] || hin="$hin|allow_signup=1"
   [ -z "$no_play_fallback" ] || hin="$hin|play_fallback=0"
+  # TASK-2054: the names and the instruction are hashed first, as the prompts are: either may contain `|`
+  [ "$cred_json" = "[]" ] || hin="$hin|credentials=$(_cs_str_sha "$cred_json$cred_instr")"
   h="$(_cs_str_sha "$hin")"
   pend="$dir/$h.json"
   now="$(now_s)"
@@ -964,6 +978,7 @@ cmd_capture_start() {
   jq -nc --argjson d "$CR_DEV" --arg st "$state" --arg cc "$country" --argjson dur "$dur_s" --argjson sp "$split_s" --arg k "$key" --arg age "$age" --arg tr "$tracking" \
     --arg nav "$nav_mode" --arg ws "$wait_s" --arg fb "$fallback" --argjson pt "$pt_json" --arg rg "$reset_gaid" --arg dl "$language" --arg loc "$loc_json" --arg la "$loc_always" --arg mw "$mock_wifi" --arg mwp "$mock_wifi_private" --arg mc "$mock_cell" --arg gp "$grant" --argjson pr "$prompts_json" --arg su "$allow_signup" --arg npf "$no_play_fallback" \
     --slurpfile px "${CR_PX_ENTRIES:-/dev/null}" --arg pxn "${CR_PX_NAME:-}" --arg web "$web_url" --arg il "$install_link" --argjson prefs "$CR_SP" \
+    --argjson ck "$cred_json" --arg ci "$cred_instr" \
     '{device_id: $d} + (if ($px | length) > 0 then {} elif $cc == "" then {exit_state: $st} else {exit_country: $cc} end)
      + {duration_s: $dur, split_s: $sp, idempotency_key: $k}
      + (if $age == "" then {} else {persona_age: ($age | tonumber)} end)
@@ -984,7 +999,8 @@ cmd_capture_start() {
      + (if ($px | length) > 0 then {proxy_file_name: $pxn, proxy_entries: $px[0]} else {} end)
      + (if $web == "" then {} else {web_url: $web} end)
      + (if $il == "" then {} else {install_link: $il} end)
-     + (if ($prefs | length) == 0 then {} else {set_prefs: $prefs} end)' >"$body"
+     + (if ($prefs | length) == 0 then {} else {set_prefs: $prefs} end)
+     + (if ($ck | length) == 0 then {} else {credential_keys: $ck} + (if $ci == "" then {} else {credential_instruction: $ci} end) end)' >"$body"
   HTTP_RETRY=yes
   if [ -n "$CR_WEB" ]; then
     http POST "$CITT_V1/projects/$PROJECT_ID/web-sessions" "$body"
@@ -1032,6 +1048,15 @@ cmd_capture_start() {
       rsv_msg="$(plain_message "$(body_field '.message')")"
       fail_out 7 "${rsv_msg:-this package id is used by the software of the phone and cannot be installed over it; build the app with another package id and submit the file again: citt submit FILE$(project_arg)}"
       ;;
+    422:credential_not_found)
+      # TASK-2054: a --credential name the account has not saved; the answer has the unknown names and the account's names
+      local cred_missing cred_have cred_first
+      cred_missing="$(jq -r --argjson ck "$cred_json" '(.names // []) as $n | (.missing // ($ck - $n)) | map(strings) | join(", ")' "$RESP" 2>/dev/null)"
+      cred_first="$(jq -r --argjson ck "$cred_json" '(.names // []) as $n | (.missing // ($ck - $n)) | map(strings) | .[0] // "NAME"' "$RESP" 2>/dev/null)"
+      cred_have="$(jq -r '(.names // []) | map(strings) | join(", ")' "$RESP" 2>/dev/null)"
+      if [ -n "$cred_have" ]; then cred_have="your credentials: $cred_have"; else cred_have="you have no credentials saved"; fi
+      fail_out 7 "no saved credential named ${cred_missing:-as given}; $cred_have; add it with: citt credentials add $(shq "${cred_first:-NAME}"), then start the run again"
+      ;;
     422:set_prefs_*)
       # TASK-1596: an iOS app, a web-funnel session, or an entry whose file name, key, type or value the service refuses
       local prefs_msg
@@ -1044,6 +1069,10 @@ cmd_capture_start() {
   if [ "$CODE" = 422 ] && [ "$CR_SP_N" != 0 ] && grep -qiE 'unknown field .?set_prefs' "$RESP" 2>/dev/null; then
     fail_out 7 "this service does not take --set-pref yet; start the run without --set-pref, or check again later: citt capture-options $pkg$(project_arg) prints the line \"App preferences (--set-pref):\" once the service takes it"
   fi
+  # TASK-2054: a service from before the option answers the unknown body field with the sentence of the JSON reader
+  if [ "$CODE" = 422 ] && [ "$cred_json" != "[]" ] && grep -qiE 'unknown field .?credential_' "$RESP" 2>/dev/null; then
+    fail_out 7 "this service does not take --credential yet; start the run without --credential and --credential-instruction, or try again later"
+  fi
   # NP-873 AC3: a service without a proxy key refuses a proxy run; the refusal is final, so the key is not kept.
   if [ "$CODE" = 503 ] && [ "$(body_field '.error')" = proxy_exit_unavailable ]; then
     rm -f "$pend"
@@ -1055,6 +1084,10 @@ cmd_capture_start() {
   cp "$RESP" "$launch"
   rid="$(jq -r '.experiment_id // empty' "$launch" 2>/dev/null)"
   [ -n "$rid" ] || die 1 "unexpected response from the server"
+  # TASK-2054: a session without a goal has no model that types; the run starts and says so
+  if [ "$cred_json" != "[]" ] && [ "$(jq -r 'has("goal")' <<<"$prompts_json")" != true ]; then
+    err "$CITT_CMD: not typed: session has no goal. The run started, and its sessions type no credential; a session types them only with a goal: stop it (citt capture-stop $rid) and start it again with --goal TEXT"
+  fi
   if [ "$wait" = 1 ]; then
     if [ "$CITT_JSON" != 1 ]; then
       _cr_started "$launch" "$rid"
@@ -1100,7 +1133,7 @@ _cr_started() {
   local eta=""
   http GET "$CITT_V1/capture-runs/$2"
   if ok; then eta="$(jq -r "$CR_JQ"' .run.eta_at // empty | utc' "$RESP" 2>/dev/null)"; fi
-  jq -r --arg eta "${eta:-unknown}" "$CR_JQ"'
+  jq -r --arg eta "${eta:-unknown}" --argjson ck "${CR_CRED:-[]}" "$CR_JQ"'
     (if .web_url then "Web funnel: \(.web_url) (no app under test; the app is the phone browser)" else empty end),
     "Run \(.experiment_id) (\(.run_key)): \(.status) on \(.device_name // "phone") (device \(.device_id))"
       + (if (.runs_ahead // 0) > 0 then ", " + n(.runs_ahead; "run ahead"; "runs ahead") else "" end)
@@ -1124,7 +1157,8 @@ _cr_started() {
       + (if .grant_permissions == true then "; app permissions granted before launch" else "" end)
       + (if .install_referrer.referrer then "; install referrer \(.install_referrer.referrer)" else "" end)
       + (if .play_fallback == false then "; no Play Store fallback" else "" end)
-      + (.set_prefs | prefs_run("; ")),
+      + (.set_prefs | prefs_run("; "))
+      + ((.credential_keys // $ck) | if type == "array" and length > 0 then "; credentials: " + (map(strings) | join(", ")) else "" end),
     (if .exit_warning then "Warning: \(.exit_warning)" else empty end),
     "Estimated end: \($eta)",
     "Next: citt capture-watch \(.experiment_id) to follow it; citt capture-stop \(.experiment_id) to stop it; citt capture-sync --run \(.run_key) to download its sessions"' "$1"
@@ -1135,6 +1169,132 @@ _cr_started() {
 # CF-W6: what follows a pending store, after the progress row's reason (attempt and next attempt time).
 CR_OWED_NEXT="the service retries the store for up to 72 hours after the run ends; a session still not stored then is marked failed and support replays it"
 
+# TASK-2054: what a run did with the credentials it was started with (GET /capture-runs/{id}/credential-uses, rows
+# {key, event, reason, count, field_label, package, at}). CR_USES is the file of the last answer, empty when none was read.
+CR_USES=""
+# `cred_lines($keys; $ended)`: "id<TAB>line" per key and per event; needs $L (local_times) and JQ_LT.
+# shellcheck disable=SC2016
+CR_CRED_JQ='
+def one: tostring | gsub("\\s+"; " ");
+def times($n): if $n == 1 then "1 time" else "\($n) times" end;
+# The reasons of a not_typed row are a fixed list of the service; each has a sentence, and any other value (a new code, a text
+# of the service) has the generic one: no code and no text of the service is printed. --json keeps the codes.
+def why: ({"deleted": "it was removed from your credentials before the session started",
+    "no_goal": "the session has no goal; a session types credentials only with a goal (--goal TEXT)",
+    "other_app_in_front": "another app was in front; a value is typed only into the app under test",
+    "service_unavailable": "the value was not available to the phone when the session needed it",
+    "value_not_opened": "the saved value could not be read for this session; save it again with citt credentials replace",
+    "unknown_key": "the session asked for a credential that was not named when the run started",
+    "foreground_unreadable": "the screen could not be read at that moment",
+    "dump_failed": "the screen could not be read at that moment",
+    "no_field": "no text field for it was on the screen",
+    "payment_screen_or_field": "saved values are not typed on a payment screen or into a card field",
+    "send_failed": "the typing did not complete",
+    "error": "the typing failed on the phone",
+    "ios_not_supported": "saved credentials are typed on Android phones only for now"}[if type == "string" then . else "" end])
+  // "it could not be typed in this session";
+def where_typed: (if (.field_label | type) == "string" and .field_label != "" then " into \"\(.field_label | one)\"" else "" end)
+  + (if (.package | type) == "string" and .package != "" then " in \(.package | one)" else "" end);
+def cred_lines($keys; $ended):
+  [(.items // [])[] | select(type == "object")] as $i
+  | ([$i[] | select((.key | type) == "string" and (.event == "typed" or .event == "not_typed" or .event == "masked")) | .key]
+     | reduce .[] as $x ([]; if index($x) != null then . else . + [$x] end)) as $seen
+  | ($keys + ($seen - $keys))[] as $k
+  | ([$i[] | select(.key == $k and .event == "typed")] | sort_by(.at // "")) as $t
+  | ([$i[] | select(.key == $k and .event == "not_typed")] | sort_by(.at // "")) as $n
+  | [$i[] | select(.key == $k and .event == "masked") | .count | numbers] as $m
+  | (if ($t | length) > 0 then
+       ($t | last) as $l
+       | (if ($t | length) == 1 then "typed at \($l.at | lt)" else "typed \(times($t | length)), last at \($l.at | lt)" end) + ($l | where_typed)
+         + (if ($n | length) > 0 then "; not typed \(times($n | length)): \($n | last | .reason | why)" else "" end)
+     elif ($n | length) > 0 then "not typed: \($n | last | .reason | why)"
+     elif ($m | length) > 0 then "no typing recorded"
+     elif $ended then "not typed: the run recorded no use of it"
+     else null end) as $what
+  | select($what != null)
+  | "k:\($k | one)\tCredential \($k | one): \($what)"
+    + (if ($m | length) > 0 then ($m | add) as $c | "; \($c) \(if $c == 1 then "replacement" else "replacements" end) in the session files" else "" end);
+# TASK-2069: the route of the run from its rows in the order of `at`: a typed row is the sign-in, a sign_in_rejected row after it
+# the rejection, a typed row after the rejection the sign-up with the same credentials, a second sign_in_rejected row after that
+# the sign-up the app did not accept. Rows of one `at` keep the order of the answer. `cred_route_state` is {route, refused}:
+# refused is the place of that second row in the list of the answer (never found by comparing `at`).
+def cred_route_state:
+  [(.items // []) | to_entries[] | select((.value | type) == "object" and (.value.event == "typed" or .value.event == "sign_in_rejected"))]
+  | sort_by([(.value.at // ""), .key])
+  | reduce .[] as $e ({route: "none", refused: null};
+      if $e.value.event == "typed" then
+        (if .route == "none" then .route = "sign_in" elif .route == "sign_in_rejected" then .route = "sign_up" else . end)
+      elif .route == "sign_in" then .route = "sign_in_rejected"
+      elif .route == "sign_up" then (.route = "sign_up_refused" | .refused = $e.key)
+      else . end);
+def cred_route: cred_route_state | .route;
+def cred_route_line($ended):
+  cred_route as $r
+  | ({"sign_in": "credentials typed; the credentials were typed, and the app reported no rejection; whether the form was submitted and the app accepted the sign-in is not recorded",
+      "sign_in_rejected": "sign-in rejected; the app did not accept the sign-in, and no sign-up followed",
+      "sign_up": "sign-up after a rejected sign-in; the app did not accept the sign-in, so the session signed up once with the same credentials",
+      "sign_up_refused": "sign-up not accepted; the app rejected the sign-in and then did not accept a sign-up with the same credentials",
+      "none": (if $ended then "neither; no credential was typed, so the session neither signed in nor signed up" else null end)}[$r]) as $w
+  | select($w != null)
+  | "r:\($r)\tCredentials: route: \($w)";
+def cred_events:
+  (cred_route_state | .refused) as $refused
+  | ([(.items // []) | to_entries[] | select((.value | type) == "object")] | sort_by([(.value.at // ""), .key])) as $rows
+  | $rows[]
+  | .key as $i | .value
+  # TASK-2070 fix round 3 (F8): the seconds from the newest "screen_unchecked" row before a "screen_checked" row, else null
+  | (.at // "") as $at
+  | (if .event == "screen_checked"
+     then ([$rows[] | .value | select(.event == "screen_unchecked" and (.at // "") != "" and (.at // "") <= $at) | .at] | last) as $from
+          | (if $from == null then null else (try (($at | ts) - ($from | ts)) catch null) end)
+     else null end) as $span
+  | (if $span != null and $span >= 0
+     then " after \($span) s; the pictures of the screen of that time were not checked for the typed credentials, and the pictures from this time are checked"
+     else "; the pictures of the screen from this time are checked for the typed credentials" end) as $after
+  | (if $refused != null and $i == $refused then "sign_up_not_accepted" else (.event // "") end) as $ev
+  | ({"challenge_sent": "challenge sent to you at \(.at | lt): the app asked for a code or another check after the sign-in; the session waits for your answer (citt help-requests)",
+      "sign_in_rejected": "sign-in rejected at \(.at | lt): the app did not accept the sign-in; the session then signs up once with the same credentials",
+      "sign_up_not_accepted": "sign-up not accepted at \(.at | lt): the app did not accept a sign-up with the same credentials; a help request of the run, when one was opened, is listed by citt help-requests",
+      "screen_unread": "screen not read at \(.at | lt): the screen could not be read after the credential was typed. One of 2 cases holds. The credential may still be on the screen: the video stays black from the typing and the pictures of the screen are covered until the screen can be read again. Or the last screen read showed no credential: the pictures of the screen are not used for up to 60 seconds, and the video is not covered",
+      "screen_unchecked": "screen not checked from \(.at | lt): the screen could not be read from this time, so the pictures of the screen were used without a check for the typed credentials",
+      "screen_checked": "screen checked again at \(.at | lt): the screen could be read again\($after)",
+      "files_held": "files held at \(.at | lt): the session files are uploaded once the typed values are replaced by their names in them",
+      "files_released": "files released at \(.at | lt): the typed values are replaced, and the session files are stored"}[$ev]) as $w
+  | select($w != null)
+  | "e:\($ev):\(.at // "" | one):\(.key // "" | one)\tCredentials: \($w)";
+'
+
+# _cr_cred_uses RUN_ID STATE_FILE ENDED: for a run with credentials (launch.credential_keys of the run answer is a list with at
+# least 1 name), reads the rows and prints each line not printed before; STATE_FILE keeps the printed lines. A run answer without
+# the field (a service from before it), with null or with an empty list sends no request. A route that does not answer 2xx
+# changes nothing: the watch goes on. The run answer stays in RESP.
+_cr_cred_uses() {
+  local rid="$1" cfile="$2" ended="$3" keys code="$CODE" uses lt lines line tab=$'\t'
+  keys="$(jq -c '.launch.credential_keys | if type == "array" then map(strings) else [] end' "$RESP" 2>/dev/null)" || keys="[]"
+  [ -n "$keys" ] && [ "$keys" != "[]" ] || return 0
+  uses="$_CITT_TMP/cred_uses"
+  HTTP_OUT="$uses"
+  HTTP_RETRY=no
+  http GET "$CITT_V1/capture-runs/$rid/credential-uses"
+  if ! ok || ! jq -e '(.items | type) == "array"' "$uses" >/dev/null 2>&1; then
+    CODE="$code"
+    return 0
+  fi
+  CODE="$code"
+  CR_USES="$uses"
+  [ "$CITT_JSON" != 1 ] || return 0
+  lt="$(local_times "$uses")"
+  lines="$(jq -r --argjson L "$lt" --argjson keys "$keys" --argjson ended "$ended" "$JQ_LT$CR_CRED_JQ"' cred_lines($keys; $ended), cred_route_line($ended), cred_events' "$uses" 2>/dev/null)" || return 0
+  [ -n "$lines" ] || return 0
+  [ -f "$cfile" ] || (umask 077 && : >"$cfile")
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    grep -Fxq -- "$line" "$cfile" 2>/dev/null && continue
+    printf '%s\n' "${line#*"$tab"}"
+    printf '%s\n' "$line" >>"$cfile"
+  done <<<"$lines"
+}
+
 # _cr_watch RUN_ID RUN_ARG TIMEOUT [LAUNCH_FILE]: polls the run until it ends or TIMEOUT passes.
 # One line per state change and per finished session; the printed sessions are kept in the state
 # folder, so a re-run prints only new ones.
@@ -1144,6 +1304,7 @@ _cr_watch() {
   local rid="$1" arg="$2" timeout="$3" launch="${4:-}" start left polls=0 last="" now_state seen sfile lines line ended=false
   local hfile hid human=false ofile
   sfile="$CITT_STATE/capture-watch/run-$rid"
+  CR_USES=""
   # NP-691: the help requests this run's watch has stopped for, so a re-run does not stop for them again.
   hfile="$sfile.help"
   ofile="$sfile.owed"
@@ -1243,6 +1404,11 @@ _cr_watch() {
           + ($r.set_prefs | prefs_run(", ")))' "$RESP"
     fi
     last="$now_state"
+    # TASK-2054: the credential lines of a run with keys, after the run line of the same poll
+    case "$CR_TERMINAL" in
+      *" ${now_state%%|*} "*) _cr_cred_uses "$rid" "$sfile.cred" true ;;
+      *) _cr_cred_uses "$rid" "$sfile.cred" false ;;
+    esac
     if [ "${now_state%%|*}" = needs_human ]; then
       hid="$(jq -r '.help.open.id // empty' "$RESP")"
       if [ -n "$hid" ] && ! grep -qx "$hid" "$hfile" 2>/dev/null; then
@@ -1270,9 +1436,13 @@ _cr_watch() {
   planned="$(jq -r '.run.planned_sessions // "?"' "$RESP")"
   failed="$(jq -r '.run.failed_sessions // 0' "$RESP")"
   if [ "$CITT_JSON" = 1 ]; then
+    # shellcheck disable=SC2016
     jq -c --argjson polls "$polls" --argjson ended "$ended" --argjson human "$human" --slurpfile l "${launch:-/dev/null}" \
-      '{schema: "citt.plugin.capture-watch/1", polls: $polls, ended: $ended, needs_human: $human, run: .}
-       + (if .help then {help: .help} else {} end) + (if ($l | length) > 0 then {started: $l[0]} else {} end)' "$RESP"
+      --slurpfile cu "${CR_USES:-/dev/null}" --argjson L '{}' \
+      "$JQ_LT$CR_CRED_JQ"'{schema: "citt.plugin.capture-watch/1", polls: $polls, ended: $ended, needs_human: $human, run: .}
+       + (if .help then {help: .help} else {} end) + (if ($l | length) > 0 then {started: $l[0]} else {} end)
+       + {credential_uses: (if ($cu | length) > 0 then ($cu[0].items // []) else [] end),
+          credential_route: (if ($cu | length) > 0 then ($cu[0] | cred_route) else null end)}' "$RESP"
   fi
   if [ "$human" = true ]; then
     if [ "$CITT_JSON" != 1 ]; then
@@ -1296,7 +1466,7 @@ _cr_watch() {
     err "$CITT_CMD: run $rid is still $st after $timeout s; re-run: citt capture-watch $(shq "$arg")"
     return 12
   fi
-  rm -f "$sfile" "$hfile"
+  rm -f "$sfile" "$hfile" "$sfile.cred"
   [ "$CITT_JSON" = 1 ] || _cr_stuck_line
   if [ "$CITT_JSON" != 1 ] && [ "$(jq '([(.progress // [])[] | select(.status == "ingested")] | length) + ((.sessions // []) | length)' "$RESP")" -gt 0 ]; then
     printf 'Next: citt capture-sync --run %s\n' "$key"

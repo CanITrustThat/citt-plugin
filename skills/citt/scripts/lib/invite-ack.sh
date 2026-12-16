@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # lib/invite-ack.sh: the inviter warning of decision E1 (TASK-781a), shown before every project invite of the plugin (citt
-# owners --add, tortscope invite). Without --confirm the command prints this text with the address and exits 2 before any
+# owners --add, sentrecord invite). Without --confirm the command prints this text with the address and exits 2 before any
 # request. With --confirm it reads GET /invite-ack-text and sends {ack: {text_version, confirmed: true}} when the service's
 # current version is the one printed here (or the one given with --ack-version); a newer text is printed and the command
 # exits 2 without inviting.

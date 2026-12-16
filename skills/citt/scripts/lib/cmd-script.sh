@@ -89,7 +89,7 @@ _script_call() {
 
 # --- arguments -----------------------------------------------------------------------------
 
-# require_tar: tar for the commands that pack or unpack (AC-07.1); kept out of common.sh, which the TortScope release
+# require_tar: tar for the commands that pack or unpack (AC-07.1); kept out of common.sh, which the SentRecord release
 # shares.
 require_tar() {
   command -v "$SR_TAR" >/dev/null 2>&1 || {

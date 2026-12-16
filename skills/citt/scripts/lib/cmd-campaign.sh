@@ -292,6 +292,11 @@ _cm_refused() {
 _cm_call() {
   http "$@"
   ok && return 0
+  _cm_fail
+}
+
+# _cm_fail: the error answer in RESP (status CODE) as its line and exit code (PLAN.md section 2), else through fail_http.
+_cm_fail() {
   local error text
   error="$(body_field '.error')"
   text="$(mask_server_text "$(_cm_text)")"
@@ -1106,11 +1111,12 @@ CM_DECISIONS='[(.report.waves[]? | {action_id, kind: "wave", type: "book_runs", 
   | map(select(.action_id != null)) | unique_by(.action_id) | .[]'
 
 _cm_pull() {
-  local id="" hits=0 out="" groups=""
+  local id="" hits=0 out="" groups="" ad_events=0
   while [ $# -gt 0 ]; do
     ! _cm_common_flag "$1" || { shift; continue; }
     case "$1" in
       --hits-only) hits=1 ;;
+      --ad-events) ad_events=1 ;;
       --out | --groups)
         need_value "$1" $#
         case "$1" in
@@ -1128,6 +1134,10 @@ _cm_pull() {
     shift
   done
   [ -n "$id" ] || usage_error "give a campaign id, such as cmp_41 (see: citt campaign list)"
+  # TASK-2047 (D415): --hits-only and --groups select the runs to sync, and --ad-events syncs no run.
+  if [ "$ad_events" = 1 ] && { [ "$hits" = 1 ] || [ -n "$groups" ]; }; then
+    usage_error "--ad-events takes no --hits-only or --groups (they select the runs to sync, and --ad-events syncs no run); usage: citt campaign pull ID --ad-events [--out DIR]"
+  fi
   need_auth
   _cm_call GET "$CITT_V1/campaigns/$id"
   jq -e '.id' "$RESP" >/dev/null 2>&1 || die 1 "unexpected response from the server"
@@ -1143,6 +1153,10 @@ _cm_pull() {
   _cm_no_staff "$RESP" >"$rep"
   jq -c "$CM_DECISIONS" "$rep" >"$out/decisions.jsonl" || die 1 "cannot write $out/decisions.jsonl"
   jq -r '.markdown // ""' "$rep" >"$out/report.md" || die 1 "cannot write $out/report.md"
+  if [ "$ad_events" = 1 ]; then
+    _cm_pull_ad_events "$id" "$out" "$pid"
+    return 0
+  fi
   local runs
   runs="$(jq -r --argjson h "$hits" '.report as $r | ([$r.apps[]? | select(.state == "hit") | .package_id]) as $hit
     | [$r.runs[]? | select($h == 0 or (.package_id as $p | $hit | index($p))) | .experiment_id] | unique | .[]' "$rep")"
@@ -1166,6 +1180,54 @@ _cm_pull() {
   [ "$CITT_JSON" != 1 ] || args+=(--json)
   [ "$CITT_JSON" = 1 ] || printf 'Syncing %s run(s) into %s/runs with citt capture-sync\n' "$(printf '%s\n' "$runs" | wc -l | tr -d ' ')" "$out"
   "$CITT_LIB/../citt" ${args[@]+"${args[@]}"}
+}
+
+# CM_AE_SCHEMA: the schema of the header line of a campaign ad-events file (TASK-2046, D413).
+CM_AE_SCHEMA=citt.campaign.ad-events.v1
+
+# _cm_pull_ad_events ID DIR PUBLIC_ID: TASK-2047 (D415): GET /campaigns/{id}/ad-events.jsonl.gz streamed into
+# DIR/ad-events.jsonl.gz.part, renamed once the answer ended with 200 and the file passed its check (gzip, a first line of
+# kind header and schema CM_AE_SCHEMA); then one line per file of DIR with its size and the counts of the header line.
+_cm_pull_ad_events() {
+  local id="$1" out="$2" pid="$3" name=ad-events.jsonl.gz file part head f
+  file="$out/$name"
+  part="$file.part"
+  rm -f "$part"
+  # shellcheck disable=SC2034 # read by http (lib/common.sh)
+  HTTP_OUT="$part" HTTP_MAX_TIME=3600
+  http GET "$CITT_V1/campaigns/$id/$name"
+  if [ "$CODE" != 200 ]; then
+    if [ -f "$part" ]; then
+      [ "$CODE" = 000 ] || cp "$part" "$RESP"
+      rm -f "$part"
+    fi
+    [ "$CODE" != 000 ] || : >"$RESP"
+    _cm_fail
+  fi
+  head=""
+  if gzip -t "$part" 2>/dev/null; then
+    head="$({ gzip -dc "$part" 2>/dev/null || true; } | head -n 1)"
+  fi
+  if ! jq -e --arg s "$CM_AE_SCHEMA" '.kind == "header" and .schema == $s' >/dev/null 2>&1 <<<"$head"; then
+    rm -f "$part"
+    die 11 "$name: not a campaign ad-events file"
+  fi
+  mv -f "$part" "$file" || die 1 "cannot write $file"
+  local lines
+  lines="$({ gzip -dc "$file" 2>/dev/null || true; } | wc -l | tr -d ' ')"
+  if [ "$CITT_JSON" = 1 ]; then
+    jq -c --arg d "$out" --argjson l "$lines" --argjson c "$(file_bytes "$out/campaign.json")" \
+      --argjson dj "$(file_bytes "$out/decisions.jsonl")" --argjson r "$(file_bytes "$out/report.md")" \
+      --argjson a "$(file_bytes "$file")" \
+      '{dir: $d, files: [{name: "campaign.json", bytes: $c}, {name: "decisions.jsonl", bytes: $dj}, {name: "report.md", bytes: $r},
+        {name: "ad-events.jsonl.gz", bytes: $a}], ad_events: {lines: $l, runs, ads, generated_at}}' <<<"$head"
+    return 0
+  fi
+  for f in campaign.json decisions.jsonl report.md "$name"; do
+    printf 'Wrote %s/%s (%s bytes)\n' "$out" "$f" "$(file_bytes "$out/$f")"
+  done
+  jq -r '"ad events: \(.ads // 0) ads, \(.runs // 0) runs"' <<<"$head" | clean
+  printf 'The runs are not synced with --ad-events; citt campaign pull %s syncs them into %s/runs.\n' "$pid" "$out"
 }
 
 # --- watch ---------------------------------------------------------------------------------------------------------------
