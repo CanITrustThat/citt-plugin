@@ -568,6 +568,8 @@ E_FINDING=""
 E_EXPORT=""
 E_EMAIL=""
 E_THREAD=""
+# TASK-2038: the phone name or device id of citt devices persist (E_KIND=device).
+E_DEVICE=""
 
 _retried_suffix() { [ "$RETRIED" -gt 0 ] && printf '; retried %s times' "$RETRIED"; }
 
@@ -730,6 +732,7 @@ fail_http() {
           owner) msg="$E_EMAIL is not an owner of project \"$E_PROJECT_LABEL\"" ;;
           thread) msg="thread $E_THREAD not found among your prompt threads" ;;
           upload) msg="the upload or project of this target is not among yours" ;;
+          device) msg="phone $E_DEVICE not found among the lab phones open to you (list them: ${CITT_CMD%% *} devices)" ;;
           *) msg="project $E_PROJECT_ID not found, or you are not an owner" ;;
         esac
         code=4

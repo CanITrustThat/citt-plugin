@@ -1159,6 +1159,13 @@ _cr_started() {
       + (if .play_fallback == false then "; no Play Store fallback" else "" end)
       + (.set_prefs | prefs_run("; "))
       + ((.credential_keys // $ck) | if type == "array" and length > 0 then "; credentials: " + (map(strings) | join(", ")) else "" end),
+    # TASK-2038 (plan TASK-2027 2.8): the booked phone is persistent and yours: every session runs on its exit pin
+    (if (.exit_pin | type) == "object" then
+       ([([.exit_pin.country, .exit_pin.state] | map(strings | select(. != "")) | join(" ")),
+         ([.exit_pin.server, .exit_pin.address] | map(strings | select(. != "")) | join(" "))] | map(select(. != "")) | join(", ")) as $pin
+       | "Exit pin: \($pin) (the phone is persistent: every session uses the pin; asked: "
+         + (if .proxy then "your proxy file" elif .exit_state then "exit state \(.exit_state)" else "exit country \(.exit_country // "-")" end) + ")"
+     else empty end),
     (if .exit_warning then "Warning: \(.exit_warning)" else empty end),
     "Estimated end: \($eta)",
     "Next: citt capture-watch \(.experiment_id) to follow it; citt capture-stop \(.experiment_id) to stop it; citt capture-sync --run \(.run_key) to download its sessions"' "$1"
@@ -1467,6 +1474,7 @@ _cr_watch() {
     return 12
   fi
   rm -f "$sfile" "$hfile" "$sfile.cred"
+  [ "$CITT_JSON" = 1 ] || _cr_persistent_line
   [ "$CITT_JSON" = 1 ] || _cr_stuck_line
   if [ "$CITT_JSON" != 1 ] && [ "$(jq '([(.progress // [])[] | select(.status == "ingested")] | length) + ((.sessions // []) | length)' "$RESP")" -gt 0 ]; then
     printf 'Next: citt capture-sync --run %s\n' "$key"
@@ -1497,6 +1505,13 @@ _cr_watch() {
   esac
   [ "${CR_ZERO_ON_END:-}" != 1 ] || code=0
   return "$code"
+}
+
+# _cr_persistent_line: TASK-2038: the record of a run on a persistent phone (run.persistent, plan TASK-2027 2.5) as one line at
+# the end of the watch; nothing for a run of a reset phone (null).
+_cr_persistent_line() {
+  jq -r --argjson L "$(local_times "$RESP")" "$JQ_LT$CS_JQ_PERSIST"'
+    (.run.platform == "ios") as $ios | .run.persistent | persistent_parts($ios) | if length > 0 then "Persistent phone: " + (join(", ") | ltrimstr("persistent ")) else empty end' "$RESP"
 }
 
 # _cr_stuck_line: NP-2073: one sentence at the end of a run with sessions held on one screen (run.stuck_sessions above 0), from

@@ -245,6 +245,23 @@ This month's usage and limits for rule scans, Deep scans and questions.
 EOF
 }
 
+help_devices() {
+  cat <<'EOF'
+citt devices [--json]
+citt devices persist NAME|ID [--off] --reason TEXT [--json]
+
+The first form lists your lab phones: status, whether each phone you own is persistent (since when, who switched it
+on and why), its exit pin, and a cleanup owed after a switch-off. A phone of another account shows dashes.
+The second form switches a phone you own: persistent (it keeps its apps, Chrome profile, advertising ID and exit pin
+between runs), or with --off back to reset between runs (the phone's worker then removes the kept apps, clears Chrome
+and drops the exit pin before its next run).
+  NAME|ID   the phone's name or device id as citt devices lists it
+  --reason  why, 1 to 200 characters; recorded with the switch
+  --off     switch persistence off
+Exit 4: no such phone among the lab phones open to you; exit 2: a missing or refused reason.
+EOF
+}
+
 help_captures() {
   cat <<'EOF'
 citt captures [--state S[,S...] | --state active] [--project NAME|ID]... [--mine] [--sort finished] [--limit N] [--cursor C] [--json]

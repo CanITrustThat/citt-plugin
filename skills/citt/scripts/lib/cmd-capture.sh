@@ -41,6 +41,31 @@ def stuck_kind: tostring as $k | {"permission_dialog": "permission dialog", "con
   "terms_privacy": "terms or privacy screen", "sign_in": "sign-in screen", "age_gate": "age question", "other_dialog": "dialog",
   "unchanged": "unchanged screen", "off_app": "another app or the home screen"}[$k] // ($k | gsub("_"; " "));'
 
+# TASK-2038 (plan TASK-2027 2.5): `persistent_parts`, the words of a run's record on a persistent phone (RunSummary.persistent) in
+# the order of the campaign report line; a null value, an empty list and a false flag print nothing. $ios (the run's platform is
+# `ios`): the 3 install keys are Android only (D420), named once as not applicable in their place. Needs JQ_LT and $L.
+CS_JQ_PERSIST='
+def pin_end: [.server, .address] | map(strings | select(. != "")) | join(" ") | if . == "" then "an unrecorded server" else . end;
+def asked: if type != "object" then empty elif .exit == "proxy" then "your proxy file"
+  elif (.exit_state | type) == "string" then "exit state \(.exit_state)" elif (.exit_country | type) == "string" then "exit country \(.exit_country)"
+  else empty end;
+def persistent_parts($ios): if type != "object" then [] else
+  ["persistent since \(.since | lt)",
+   (if (.gaid | type) == "string" then "GAID \(.gaid)" + (if .gaid_reset == true then " (reset in this run)" else "" end)
+    elif .gaid_reset == true then "GAID reset in this run" else empty end),
+   ([.exit_server, .exit_address] | map(strings | select(. != "")) | if length > 0 then "exit " + join(" ") else empty end),
+   ((.exit_repinned // []) | if type == "array" then .[] else empty end | select(type == "object")
+     | "re-pinned \(.from | pin_end) to \(.to | pin_end)" + (if .at then " at \(.at | lt)" else "" end)
+       + (if (.reason | type) == "string" and .reason != "" then " (\(.reason))" else "" end)),
+   (.exit_requested | asked | "asked \(.)"),
+   (if $ios then "evicted, apps installed and options not applied: not applicable on an iPhone" else
+     ((.evicted // []) | if type == "array" and length > 0 then "evicted \(length): " + (map(.package | strings) | join(", ")) else empty end),
+     (.apps_installed | numbers | if . == 1 then "1 app installed" else "\(.) apps installed" end) end),
+   (if .install_kept == true then "install kept" else empty end),
+   (if .version_differs == true then "version differs from the scanned build" else empty end),
+   (if $ios then empty else (.options_not_applied // []) end | if type == "array" and length > 0 then "options not applied: " + (map(strings) | join(", ")) else empty end),
+   (if .chrome_profile_kept == true then "Chrome profile kept" else empty end)] end;'
+
 # --- small helpers -----------------------------------------------------------------
 
 _cs_now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -2498,7 +2523,7 @@ cmd_captures() {
     fi
     return 0
   fi
-  jq -c --argjson L "$(local_times "$RESP")" --arg sort "$sort" "$JQ_LT"' '"$CS_JQ_TS"'
+  jq -c --argjson L "$(local_times "$RESP")" --arg sort "$sort" "$JQ_LT$CS_JQ_PERSIST"' '"$CS_JQ_TS"'
     def ended: if $sort == "finished" then [.finished_at | lt] else [] end;
     # NP-2073: the sessions held on one screen, with the kinds; a dash for 0, empty for null. A page of a service without the
     # fields (no row has stuck_sessions) has the table of before, with no Stuck column
@@ -2516,6 +2541,7 @@ cmd_captures() {
               (if .grant_permissions == true then "app permissions granted" else empty end),
               (if (.install_referrer | type) == "object" and .install_referrer.referrer then "install referrer \(.install_referrer.referrer)" else empty end),
               (if (.set_prefs | type) == "object" then "app preferences set" else empty end),
+              ((.platform == "ios") as $ios | .persistent | persistent_parts($ios) | if length > 0 then join(", ") else empty end),
               (if .exit_redirected == true
              then "captured in \((.exit_states_captured // []) | join(", ")) (booked \(.exit_state_booked // "?"): \(.exit_redirect_why // ((.exit_redirect_reason // "reason not recorded") | sub("^booked [A-Z]{2}, captured in [A-Z]{2}: "; "") | sub("; this session runs in [A-Z]{2}$"; "")))\(if (.exit_states_tried // []) | length > 0 then "; states tried: " + (.exit_states_tried | join(", ")) else "" end))"
              else empty end)] | join("; ")) as $more

@@ -4,13 +4,13 @@
 # network capture runs (start, watch, stop), the capture sync of their sessions, lab mail addresses,
 # native code runs and tasks, customer post-capture scripts (push, activate, status, logs, pull), and campaigns of
 # capture runs (NP-2012), and stored lists of apps with their files and the scoring of a placement report (TASK-1948), and
-# the saved credentials a capture session may type (TASK-2054).
+# the saved credentials a capture session may type (TASK-2054), and the lab phones with their persistent switch (TASK-2038).
 # shellcheck source-path=SCRIPTDIR
 set -uo pipefail
 
 CITT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
 
-COMMANDS="auth whoami logout submit projects status apps app findings scrutinize verdict feedback prompt export-results export-sources owners usage captures search capture-sync capture-options capture-start capture-watch capture-stop help-requests help-answer mailbox inbox native tasks task atlas-app atlas-sdk atlas-cluster atlas-search atlas-url atlas-cohort code-search code-file scripts script-push script-activate script-deactivate script-build script-egress script-status script-logs script-pull script-run campaign list score-placements credentials"
+COMMANDS="auth whoami logout submit projects status apps app findings scrutinize verdict feedback prompt export-results export-sources owners usage devices captures search capture-sync capture-options capture-start capture-watch capture-stop help-requests help-answer mailbox inbox native tasks task atlas-app atlas-sdk atlas-cluster atlas-search atlas-url atlas-cohort code-search code-file scripts script-push script-activate script-deactivate script-build script-egress script-status script-logs script-pull script-run campaign list score-placements credentials"
 
 top_help() {
   cat <<'EOF'
@@ -34,6 +34,7 @@ Commands:
   export-sources   download APKs and decompiled trees
   owners           list, add or remove project owners
   usage            this month's usage and limits
+  devices          your lab phones with their persistent state and exit pin; devices persist switches one
   captures         network capture runs across your projects
   search           find captured requests across the sessions of a date range (--days N)
   capture-sync     download completed capture sessions into a folder (--install-timer to repeat)
@@ -165,6 +166,10 @@ main() {
     usage)
       # shellcheck source=lib/cmd-usage.sh
       . "$CITT_LIB/cmd-usage.sh"
+      ;;
+    devices)
+      # shellcheck source=lib/cmd-devices.sh
+      . "$CITT_LIB/cmd-devices.sh"
       ;;
     captures | capture-sync)
       # shellcheck source=lib/cmd-capture.sh
