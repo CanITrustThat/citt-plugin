@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.66.0
+
+- The `run` lines of `ad-events.jsonl.gz` (`citt campaign pull ID --ad-events`) have the key `persistent` after `reset_gaid` (TASK-2077): `true` when the phone was in the persistent state when the run was handed to it, `false` when the phone was reset for the run, null for a run no claim handed out. The change is on the service; no command or option of the plugin changed.
+
 ## 2.65.0
 
 - `citt devices` lists your lab phones with their status, the persistent state of each phone you own (`since <time>`, `no`, or `no, cleanup owed`) and its exit pin (country, state, server, address), and one line per persistent phone with who switched it on and why (TASK-2038). A phone of another account shows dashes. `--json` prints the body of `GET /capture-devices` unchanged, with `owned`, `persistent`, `exit_pin` and `persistent_cleanup` on every phone.
