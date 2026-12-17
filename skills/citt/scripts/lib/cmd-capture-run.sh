@@ -335,14 +335,18 @@ cmd_capture_options() {
   else
     # NP-1335: the active runs as running and queued when the API states both
     # NP-1785: the radio mock of each phone (`device_radio`) as a column when the API states it (an API before NP-1785 states none)
-    jq -c '(any(.devices[]; has("device_radio"))) as $radio
-      | [["Phone", "Device", "Status", "Active runs"] + (if $radio then ["Radio mock"] else [] end)]
+    # TASK-2095: whether each phone runs the app's native code (`runs_app`) as a column when the API states it
+    jq -c '(any(.devices[]; has("device_radio"))) as $radio | (any(.devices[]; has("runs_app"))) as $fit
+      | [["Phone", "Device", "Status", "Active runs"] + (if $radio then ["Radio mock"] else [] end) + (if $fit then ["Runs app"] else [] end)]
       + [.devices[] | [.device_name, .device_id, .status,
       (if (.active_runs // 0) > 0 and (.running_runs | type) == "number" and (.queued_runs | type) == "number"
        then "\(.active_runs) (\(.running_runs) running, \(.queued_runs) queued)" else (.active_runs // 0) end)]
         + (if $radio then [.device_radio | if type != "object" then "not reported"
              elif .wifi == true and .cell == true then "Wi-Fi, cell" elif .wifi == true then "Wi-Fi"
-             elif .cell == true then "cell" else "none" end] else [] end)]' "$CR_OPTS" | table
+             elif .cell == true then "cell" else "none" end] else [] end)
+        + (if $fit then [.runs_app | if . == true then "yes" elif . == false then "no" else "unknown" end] else [] end)]' "$CR_OPTS" | table
+    # TASK-2095: which phones run the app's native code, and what happens to a run booked on another phone
+    jq -r 'select((.phones_note | type) == "string" and .phones_note != "") | "Phones that run the app: \(.phones_note)"' "$CR_OPTS"
     jq -r '.devices[] | select(.unavailable) | "\(.device_name): \(.unavailable)"' "$CR_OPTS"
     jq -r 'select(any(.devices[]; has("device_radio")))
       | [.devices[] | select(.device_radio.wifi == true or .device_radio.cell == true) | .device_name] as $with
@@ -437,6 +441,10 @@ _cr_pick() {
           then "\(.running_runs) running, \(.queued_runs) queued" else "\(.active_runs // 0) active runs" end' <<<"$sel")); the run queues behind them" ;;
       offline) err "$CITT_CMD: $(jq -r '.device_name' <<<"$sel") is offline; the run queues until it reports" ;;
     esac; fi
+    # TASK-2095: a phone that does not run the app's native code (`runs_app` false); the service moves the run before it starts
+    if [ "$(jq -r '.runs_app' <<<"$sel")" = false ]; then
+      err "$CITT_CMD: $(jq -r '.device_name' <<<"$sel") does not run this app's native code; the run moves before it starts to a phone that runs it, or is refused when none of them is online"
+    fi
   else
     sel="$(jq -c '[.devices[] | select(.status == "free")] | first // empty' "$CR_OPTS")"
     if [ -z "$sel" ]; then
@@ -1084,6 +1092,19 @@ cmd_capture_start() {
   cp "$RESP" "$launch"
   rid="$(jq -r '.experiment_id // empty' "$launch" 2>/dev/null)"
   [ -n "$rid" ] || die 1 "unexpected response from the server"
+  # TASK-2095: a run the service ended at booking (no phone that runs the app is online, or no phone runs it) prints its line
+  # and exits 7 with the reason; no watch follows
+  if [ "$(jq -r '.status // empty' "$launch")" = failed ]; then
+    rm -f "$pend"
+    if [ "$CITT_JSON" = 1 ]; then
+      cat "$launch"
+      printf '\n'
+    else
+      _cr_started "$launch" "$rid"
+    fi
+    err "$CITT_CMD: the run ended at booking: $(jq -r '.status_reason // "no reason given"' "$launch")"
+    exit 7
+  fi
   # TASK-2054: a session without a goal has no model that types; the run starts and says so
   if [ "$cred_json" != "[]" ] && [ "$(jq -r 'has("goal")' <<<"$prompts_json")" != true ]; then
     err "$CITT_CMD: not typed: session has no goal. The run started, and its sessions type no credential; a session types them only with a goal: stop it (citt capture-stop $rid) and start it again with --goal TEXT"
@@ -1138,6 +1159,12 @@ _cr_started() {
     "Run \(.experiment_id) (\(.run_key)): \(.status) on \(.device_name // "phone") (device \(.device_id))"
       + (if (.runs_ahead // 0) > 0 then ", " + n(.runs_ahead; "run ahead"; "runs ahead") else "" end)
       + (if .status_reason then ": \(.status_reason)" else "" end),
+    # TASK-2095: the run moved before it started to another phone than the one asked for
+    (if (.asked_device_id | type) == "number" and .asked_device_id != .device_id then
+       "Phone: asked for \(.asked_device_name // "phone") (device \(.asked_device_id)); queued on \(.device_name // "phone") (device \(.device_id))"
+       + (if ((.device_notes // []) | length) > 0 then ": \(.device_notes | last)" else "" end)
+     else empty end),
+    (if (.phones_note | type) == "string" and .phones_note != "" then "Phones that run the app: \(.phones_note)" else empty end),
     (if .proxy then "Exit: your proxies from \(.proxy.file_name // "your file"), \(n(.proxy.entries // 0; "entry"; "entries")), first entry first each session"
      elif .exit_state then "Exit state \(.exit_state)" + (if .exit_fallback == "any_state" then " (another state is allowed when \(.exit_state) connects nothing)" else "" end) else "Exit country \(.exit_country // "-")" end) + "; \(n(.planned_sessions // 0; "session"; "sessions")) of \(.split_s | short) over \(.duration_s | short)"
       + (if .device_locale then "; device language \(.device_locale)" else "" end)

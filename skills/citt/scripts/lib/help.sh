@@ -529,7 +529,9 @@ the commands to follow, stop and download it. Durations take <n>m, <n>h or <n>d.
                {session} in the user is replaced with a new id each session. Each session tries the entries first to last and
                uses the first that passes the exit check and the leak test. Replaces --state, --country and --state-fallback
   --split      session length (default: the options' default, or the longest that fits)
-  --phone      phone name or device id; without it the first free phone; a busy phone queues
+  --phone      phone name or device id; without it the first free phone; a busy phone queues; a phone that does not run
+               the app's native code (Runs app no in citt capture-options) takes no run of it: the run moves before it
+               starts to an online phone that runs it, or ends at booking (exit 7) when none of them is online
   --no-play-fallback
                a scanned build that Google Play refuses with its licence page ("Get this app from Play") is not installed
                from the Play Store: the run ends on the page (default: the app is installed from the Play Store on the same
