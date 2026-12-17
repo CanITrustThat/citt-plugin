@@ -1235,7 +1235,14 @@ def cred_route_state:
       elif .route == "sign_up" then (.route = "sign_up_refused" | .refused = $e.key)
       else . end);
 def cred_route: cred_route_state | .route;
-def cred_route_line($ended):
+# TASK-2075: true when the saved credentials of the run could not be read: no typed row, and the newest not_typed row of the run
+# (by `at`, then by its place in the answer) has the reason service_unavailable. A session asks for the values again a few
+# times; a later typed row, or a later not_typed row with another reason, states that they were read.
+def cred_unread:
+  [(.items // []) | to_entries[] | select((.value | type) == "object")] as $rows
+  | ([$rows[] | select(.value.event == "typed")] | length) == 0
+    and (([$rows[] | select(.value.event == "not_typed")] | sort_by([(.value.at // ""), .key]) | last | .value.reason) == "service_unavailable");
+def cred_route_line_of($ended):
   cred_route as $r
   | ({"sign_in": "credentials typed; the credentials were typed, and the app reported no rejection; whether the form was submitted and the app accepted the sign-in is not recorded",
       "sign_in_rejected": "sign-in rejected; the app did not accept the sign-in, and no sign-up followed",
@@ -1244,6 +1251,12 @@ def cred_route_line($ended):
       "none": (if $ended then "neither; no credential was typed, so the session neither signed in nor signed up" else null end)}[$r]) as $w
   | select($w != null)
   | "r:\($r)\tCredentials: route: \($w)";
+def cred_route_line($ended):
+  if cred_unread then
+    (if $ended
+     then "r:unread\tCredentials: route: credentials not read; the saved credentials could not be read for this session; nothing was typed; start a new run, and contact support if it happens again"
+     else "r:unread_so_far\tCredentials: route: credentials not read yet; the saved credentials could not be read so far; nothing was typed; the session asks for them again by itself and creates no account without them" end)
+  else cred_route_line_of($ended) end;
 def cred_events:
   (cred_route_state | .refused) as $refused
   | ([(.items // []) | to_entries[] | select((.value | type) == "object")] | sort_by([(.value.at // ""), .key])) as $rows

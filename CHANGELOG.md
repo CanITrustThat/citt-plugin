@@ -1,8 +1,13 @@
 # Changelog
 
+## 2.67.0
+
+- `citt scrutinize --wait --json` has, per finding, its newest 200 events and `events_total` (TASK-2083). The evidence of the newest wire check event (`proxy_validation`) is a summary: the `wire` status, map hash, check id, version match, the sessions with a match and the length of each matched list, the first 20 items with `items_count`, and `evidence_bytes` (the stored size after compression), with `evidence_truncated: true`; the other matched lists are left out (a stored check is up to 37 MB). An older wire check event has `evidence_truncated: true` and `evidence_bytes` only. The change is on the service; no command or option of the plugin changed.
+
 ## 2.66.0
 
 - The `run` lines of `ad-events.jsonl.gz` (`citt campaign pull ID --ad-events`) have the key `persistent` after `reset_gaid` (TASK-2077): `true` when the phone was in the persistent state when the run was handed to it, `false` when the phone was reset for the run, null for a run no claim handed out. The change is on the service; no command or option of the plugin changed.
+- A session whose saved credentials could not be read asks for them again, up to 4 times in a session, and until they are read it types nothing into a sign-in or sign-up form and creates no account, with and without `--allow-signup` (TASK-2075). `citt capture-watch` prints `Credentials: route: credentials not read yet; the saved credentials could not be read so far; nothing was typed; ...` while such a run runs and `Credentials: route: credentials not read; the saved credentials could not be read for this session; nothing was typed; start a new run, and contact support if it happens again` once it ended. Before, one failed read at the session start left the whole session without its credentials.
 
 ## 2.65.0
 
